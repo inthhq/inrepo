@@ -101,20 +101,19 @@ export const upsertPackageJsonInrepo = async function upsertPackageJsonInrepo(
     next.repositoryDirectory = repositoryDirectory;
   }
 
+  if (entry.packageJson != null) {
+    next.packageJson = entry.packageJson;
+  }
+
   if (ix === -1) {
-    if (entry.dev === true) {
-      next.dev = true;
-    }
     data.packages.push(next);
   } else {
     const merged = { ...data.packages[ix], ...next };
     if (entry.repositoryDirectory === null || repositoryDirectory === null) {
       delete merged.repositoryDirectory;
     }
-    if (entry.dev === true) {
-      merged.dev = true;
-    } else {
-      delete merged.dev;
+    if (entry.packageJson === null) {
+      delete merged.packageJson;
     }
     data.packages[ix] = merged;
   }

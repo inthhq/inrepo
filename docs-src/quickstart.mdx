@@ -40,11 +40,14 @@ If the npm registry package does not expose a GitHub repository URL, pass the gi
 npx inrepo add <package> --git https://github.com/owner/repo --ref main
 ```
 
-Use `-D` when the generated local package should be wired into `devDependencies`:
+`add` vendors source only and leaves `package.json` alone. To install the vendored checkout as a local dependency, link it with `--dependency` or `-D`:
 
 ```bash
-npx inrepo add <package> -D
+npx inrepo add <package> --dependency   # package.json#dependencies
+npx inrepo add <package> -D             # package.json#devDependencies
 ```
+
+The choice is saved as `packageJson` in the config, so `sync` relinks it. Run your package manager's install afterwards.
 
 Add `--with-deps` when you want the package's runtime dependencies vendored as source too:
 

@@ -224,9 +224,9 @@ const persistConfigRef = async function persistConfigRef(
     return false;
   }
 
-  // `dev` has to be restated: the upsert helpers treat an absent flag as a
-  // request to clear it.
-  const next: InrepoJsonEntry = { dev: entry.dev === true, name, ref };
+  // packageJson is left out on purpose: the upsert helpers keep the entry's
+  // existing link choice when it is omitted.
+  const next: InrepoJsonEntry = { name, ref };
   await (existsSync(inrepoConfigPath(cwd))
     ? upsertInrepoJson(cwd, next)
     : upsertPackageJsonInrepo(cwd, next));

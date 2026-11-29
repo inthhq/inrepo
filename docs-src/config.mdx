@@ -31,9 +31,6 @@ You can also put the same object under `package.json#inrepo`. A bare array of pa
 
 ```json
 {
-  "dependencies": {
-    "example-package": "file:inrepo_modules/example-package"
-  },
   "inrepo": {
     "packages": [
       {
@@ -54,10 +51,38 @@ Package fields:
 | `git` | Optional git clone URL. Required when npm registry lookup cannot resolve a GitHub repository. |
 | `repositoryDirectory` | Optional package root inside the repository. Discovered from npm `repository.directory`, or set explicitly for a manual git source. |
 | `ref` | Optional branch, tag, or commit to pin before resolving the lockfile commit. |
-| `dev` | When `true`, sync wires the root `package.json#devDependencies`; otherwise it uses `dependencies`. |
+| `packageJson` | Optional. `"dependencies"` or `"devDependencies"` links the checkout into that root `package.json` bucket as `file:inrepo_modules/<name>`. Omit it to vendor source only; inrepo then never touches `package.json` for the package. |
 | `keep` | Optional allowlist of relative path prefixes to retain before exclusions run. |
 | `exclude` | Optional relative paths or slash-delimited regexes to remove from the vendored tree. |
 | `rewireImports` | Overrides the root `rewireImports` setting for this package only. |
+
+## Linking into package.json
+
+inrepo vendors source by default. `add` and `sync` change the root `package.json` only for packages whose entry sets `packageJson`:
+
+```json
+{
+  "packages": [
+    { "name": "source-only" },
+    { "name": "runtime-package", "packageJson": "dependencies" },
+    { "name": "build-tool", "packageJson": "devDependencies" }
+  ]
+}
+```
+
+For an opted-in package, `sync` writes `file:inrepo_modules/<name>` into the chosen bucket, removes the name from the other bucket, and keeps every other key. Change `packageJson` and run `sync` again to move a package between buckets. Removing `packageJson` stops linking, but inrepo does not delete an entry it wrote earlier; remove that yourself. inrepo does not run your package manager, so run `npm install`, `pnpm install`, `yarn`, or `bun install` after a link changes. Packages that `--with-deps` vendors as dependencies are not linked unless their own entry opts in.
+
+When any package opts in, `package.json` must exist and be valid JSON before inrepo vendors anything. Otherwise the command fails with `CONFIG_INVALID` and writes nothing.
+
+### Migrating from `dev`
+
+Earlier versions linked every package and used `"dev": true` to pick `devDependencies`. That field is no longer accepted, and config that still has it fails with `CONFIG_INVALID`:
+
+- Remove `dev` to vendor source only.
+- Replace it with `"packageJson": "dependencies"` to keep a production link.
+- Replace it with `"packageJson": "devDependencies"` to keep a development link.
+
+Existing `package.json` entries are left in place either way.
 
 Root and per-package `keep` lists are merged. Root and per-package `exclude` lists are also merged.
 

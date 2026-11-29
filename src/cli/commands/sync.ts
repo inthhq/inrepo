@@ -2,6 +2,7 @@ import { ensureInrepoInitialized } from "../../config/ensure-inrepo-initialized.
 import { loadConfig } from "../../config/load-config.js";
 import { orderByDependencies } from "../../deps/vendored-graph.js";
 import { readLockfile } from "../../lockfile/read-lockfile.js";
+import { assertPackageJsonLinkable } from "../../package-json/upsert-vendored-package-ref.js";
 import { parseSyncArgs } from "../args.js";
 import { InrepoError } from "../errors.js";
 import { isDryRun } from "../output.js";
@@ -59,6 +60,12 @@ export const cmdSync = async function cmdSync(
         nextCommand: "inrepo add <package>",
       }
     );
+  }
+
+  // Only packages that opt in with `packageJson` are linked. When any does,
+  // package.json must be writable before the first checkout is rebuilt.
+  if (packages.some((pkg) => pkg.packageJson != null)) {
+    await assertPackageJsonLinkable(cwd);
   }
 
   if (!opts.suppressBanners) {

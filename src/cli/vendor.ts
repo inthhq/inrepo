@@ -24,6 +24,7 @@ import { resolvePackageSourceFromNpm } from "../registry/resolve-git-url-from-np
 import type { RewireReport } from "../rewire/rewire-tree.js";
 import { readSeries } from "../series/read-series.js";
 import type { LockModule } from "../types/lock-module.js";
+import type { PackageJsonBucket } from "../types/package-json-bucket.js";
 import { InrepoError } from "./errors.js";
 import type { MaterializeOptions, PackageSpec } from "./types.js";
 import { spinner, warn } from "./ui.js";
@@ -254,7 +255,25 @@ export interface MaterializeResult {
   previousCommit: string | null;
   ref: string | null;
   repositoryDirectory: string | null;
+  /**
+   * Root package.json bucket the checkout is (or would be) linked into as
+   * `file:inrepo_modules/<name>`; null when the package is source-only.
+   */
+  packageJson: PackageJsonBucket | null;
 }
+
+/**
+ * The bucket to link, if any. Graph-managed dependency instances (module !==
+ * name) are reached through each dependent's recorded/re-written edge; linking
+ * them into the host package.json would collapse incompatible versions back
+ * to one package-name key.
+ */
+const linkBucketOf = function linkBucketOf(
+  pkg: PackageSpec
+): PackageJsonBucket | null {
+  const module = pkg.module ?? pkg.name;
+  return module === pkg.name ? (pkg.packageJson ?? null) : null;
+};
 
 const projectRelative = function projectRelative(
   cwd: string,
@@ -415,6 +434,7 @@ export const planMaterialize = async function planMaterialize(
       git: source.gitUrl,
       module,
       name: pkg.name,
+      packageJson: linkBucketOf(pkg),
       patches: await countSeriesPatches(cwd, module),
       path: projectRelative(cwd, dest),
       previousCommit: opts.lockEntry?.commit ?? null,
@@ -583,17 +603,12 @@ export const materializePackage = async function materializePackage(
       await upsertLockModule(cwd, module, lockModule);
     }
 
-    // Graph-managed dependency instances are reached through each dependent's
-    // recorded/re-written edge. Linking them all into the host package.json
-    // would collapse incompatible versions back to one package-name key.
-    if (module === pkg.name) {
+    // Linking is opt-in per package; source-only packages never touch
+    // package.json, not even to remove an existing entry.
+    const packageJson = linkBucketOf(pkg);
+    if (packageJson != null) {
       s.message("Updating package.json");
-      await upsertRootPackageJsonDependency(
-        cwd,
-        pkg.name,
-        pkg.dev === true,
-        module
-      );
+      await upsertRootPackageJsonDependency(cwd, pkg.name, packageJson, module);
     }
 
     // Final stop message preserves the e2e contract: `Synced "<name>" @ <sha7>` on stdout.
@@ -615,6 +630,7 @@ export const materializePackage = async function materializePackage(
       git: gitUrl,
       module,
       name: pkg.name,
+      packageJson,
       patches: await countSeriesPatches(cwd, module),
       path: projectRelative(cwd, dest),
       previousCommit: opts.lockEntry?.commit ?? null,

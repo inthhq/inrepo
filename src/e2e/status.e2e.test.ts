@@ -129,11 +129,11 @@ describe("CLI: status (e2e)", () => {
       commit: null,
       condition: "not-locked",
       configured: true,
-      dev: false,
       git: fx.url,
       module: "upstream",
       name: "upstream",
       nextActions: ["inrepo sync"],
+      packageJson: null,
       ref: "main",
       update: null,
     });

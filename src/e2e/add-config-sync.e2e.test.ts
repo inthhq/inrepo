@@ -60,7 +60,7 @@ describe("CLI: add ↔ config sync (e2e)", () => {
     expect(sync.stdout).toMatch(/Done\. 1 package\(s\) synced/u);
   });
 
-  test("add -D --ref records dev/git/ref together", async () => {
+  test("add -D --ref records packageJson/git/ref together", async () => {
     const r = await runCli(
       ["add", "-D", "--git", fx.url, "--ref", fx.c1, "upstream"],
       {
@@ -72,7 +72,12 @@ describe("CLI: add ↔ config sync (e2e)", () => {
 
     const cfg = await readJson(nodePath.join(cwd, "inrepo.json"));
     expect(cfg.packages).toEqual([
-      { dev: true, git: fx.url, name: "upstream", ref: fx.c1 },
+      {
+        git: fx.url,
+        name: "upstream",
+        packageJson: "devDependencies",
+        ref: fx.c1,
+      },
     ]);
   });
 

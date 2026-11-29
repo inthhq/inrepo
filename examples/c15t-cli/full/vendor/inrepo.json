@@ -3,6 +3,7 @@
   "packages": [
     {
       "name": "@c15t/cli",
+      "packageJson": "dependencies",
       "ref": "@c15t/cli@2.2.0",
       "repositoryDirectory": "packages/cli"
     },

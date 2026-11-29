@@ -88,11 +88,21 @@ describe("upsertInrepoJson", () => {
     ]);
   });
 
-  test("toggles dev: true on, then off when omitted", async () => {
-    await upsertInrepoJson(cwd, { dev: true, name: "a" });
-    expect((await readJson(path)).packages).toEqual([{ dev: true, name: "a" }]);
-    await upsertInrepoJson(cwd, { name: "a" });
-    expect((await readJson(path)).packages).toEqual([{ name: "a" }]);
+  test("records packageJson, keeps it when omitted, moves and clears it", async () => {
+    await upsertInrepoJson(cwd, { name: "a", packageJson: "dependencies" });
+    expect((await readJson(path)).packages).toEqual([
+      { name: "a", packageJson: "dependencies" },
+    ]);
+    await upsertInrepoJson(cwd, { name: "a", ref: "v1" });
+    expect((await readJson(path)).packages).toEqual([
+      { name: "a", packageJson: "dependencies", ref: "v1" },
+    ]);
+    await upsertInrepoJson(cwd, { name: "a", packageJson: "devDependencies" });
+    expect((await readJson(path)).packages).toEqual([
+      { name: "a", packageJson: "devDependencies", ref: "v1" },
+    ]);
+    await upsertInrepoJson(cwd, { name: "a", packageJson: null });
+    expect((await readJson(path)).packages).toEqual([{ name: "a", ref: "v1" }]);
   });
 
   test("records, preserves, and explicitly clears repositoryDirectory", async () => {
@@ -127,7 +137,7 @@ describe("upsertInrepoJson", () => {
       somethingCustom: { hello: "world" },
     };
     await writeFile(path, `${JSON.stringify(original, null, 2)}\n`, "utf-8");
-    await upsertInrepoJson(cwd, { dev: true, name: "b" });
+    await upsertInrepoJson(cwd, { name: "b", packageJson: "devDependencies" });
 
     const raw = await readFile(path, "utf-8");
     // SAFETY: inrepo.json was just written as JSON by upsertInrepoJson.
@@ -135,7 +145,7 @@ describe("upsertInrepoJson", () => {
       $schema?: string;
       exclude?: string[];
       keep?: string[];
-      packages?: { dev?: boolean; name: string }[];
+      packages?: { name: string; packageJson?: string }[];
       somethingCustom?: { hello: string };
     };
     expect(Object.keys(parsed)).toEqual([
@@ -149,7 +159,10 @@ describe("upsertInrepoJson", () => {
     expect(parsed.exclude).toEqual([".git"]);
     expect(parsed.keep).toEqual(["src"]);
     expect(parsed.somethingCustom).toEqual({ hello: "world" });
-    expect(parsed.packages).toEqual([{ name: "a" }, { dev: true, name: "b" }]);
+    expect(parsed.packages).toEqual([
+      { name: "a" },
+      { name: "b", packageJson: "devDependencies" },
+    ]);
   });
 
   test("throws on invalid existing JSON", async () => {

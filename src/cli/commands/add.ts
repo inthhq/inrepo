@@ -17,9 +17,11 @@ import { upsertPackageJsonInrepo } from "../../inrepo-json/upsert-package-json-i
 import { isString } from "../../json/unknown.js";
 import { readLockfile } from "../../lockfile/read-lockfile.js";
 import { upsertLockGraph } from "../../lockfile/upsert-lock-graph.js";
+import { assertPackageJsonLinkable } from "../../package-json/upsert-vendored-package-ref.js";
 import { inrepoConfigPath } from "../../paths/inrepo-config-path.js";
 import { moduleDestPath } from "../../paths/module-dest-path.js";
 import type { InrepoPackage } from "../../types/inrepo-package.js";
+import type { PackageJsonBucket } from "../../types/package-json-bucket.js";
 import { parseAddArgs } from "../args.js";
 import { isDryRun } from "../output.js";
 import { printBanner } from "../rendering.js";
@@ -29,7 +31,16 @@ import type {
   MaterializeOptions,
   PackageSpec,
 } from "../types.js";
-import { cancel, confirm, intro, isCancel, outro, text, ui } from "../ui.js";
+import {
+  cancel,
+  confirm,
+  intro,
+  isCancel,
+  outro,
+  select,
+  text,
+  ui,
+} from "../ui.js";
 import {
   countSeriesPatches,
   materializePackage,
@@ -46,10 +57,8 @@ import type { WithDepsPlan } from "../with-deps.js";
 
 export type { MaterializeAction, MaterializeResult } from "../vendor.js";
 
-export interface AddedPackage extends MaterializeResult {
-  /** Linked under devDependencies rather than dependencies. */
-  dev: boolean;
-}
+/** The package named on the command line; `packageJson` is its link bucket. */
+export type AddedPackage = MaterializeResult;
 
 export interface AddResult {
   /** The package named on the command line. */
@@ -76,6 +85,8 @@ const reusedResult = async function reusedResult(
     git: node.gitUrl,
     module: node.module,
     name: node.name,
+    // Reused pins are not rebuilt, so this run links nothing for them.
+    packageJson: null,
     patches: await countSeriesPatches(cwd, node.module),
     path: `inrepo_modules/${node.module}`,
     previousCommit: existsSync(path) ? node.commit : null,
@@ -132,7 +143,7 @@ const dependencyMaterializeOptions = function dependencyMaterializeOptions(
 const planPlannedDependencies = async function planPlannedDependencies(
   cwd: string,
   plan: WithDepsPlan,
-  ctx: { dev: boolean; configByName: Map<string, InrepoPackage> }
+  ctx: { configByName: Map<string, InrepoPackage> }
 ): Promise<Map<string, MaterializeResult>> {
   const { modules } = await readLockfile(cwd);
   const results = new Map<string, MaterializeResult>();
@@ -142,7 +153,7 @@ const planPlannedDependencies = async function planPlannedDependencies(
       node.module,
       await planMaterialize(
         cwd,
-        dependencySpec(node, ctx.dev, config),
+        dependencySpec(node, config),
         dependencyMaterializeOptions(cwd, node, modules, config)
       )
     );
@@ -161,7 +172,6 @@ const vendorPlannedDependencies = async function vendorPlannedDependencies(
   cwd: string,
   plan: WithDepsPlan,
   ctx: {
-    dev: boolean;
     globalExclude: string[];
     globalKeep: string[];
     configByName: Map<string, InrepoPackage>;
@@ -174,8 +184,9 @@ const vendorPlannedDependencies = async function vendorPlannedDependencies(
   // reads; vendoring then follows dependency order, which is what the generated
   // transforms need.
   for (const node of plan.pending) {
+    // No packageJson: a new dependency entry is source-only, and an existing
+    // entry keeps whatever link choice it already records.
     const entry: InrepoJsonEntry = {
-      dev: ctx.dev,
       git: node.gitUrl,
       module: node.module,
       name: node.name,
@@ -193,7 +204,7 @@ const vendorPlannedDependencies = async function vendorPlannedDependencies(
   const results = new Map<string, MaterializeResult>();
   for (const node of orderByDependencies(plan.pending, graph)) {
     const config = ctx.configByName.get(node.module);
-    const spec = dependencySpec(node, ctx.dev, config);
+    const spec = dependencySpec(node, config);
     results.set(
       node.module,
       await materializePackage(
@@ -209,10 +220,34 @@ const vendorPlannedDependencies = async function vendorPlannedDependencies(
 };
 
 /**
+ * The bucket the root package is linked into this run, if any: the flag, else
+ * the existing config entry's choice. `--no-save` is a one-off and never links.
+ * An explicit link that could not be written fails here, before anything is
+ * fetched or vendored; dry runs check too, so they fail the same way.
+ */
+const resolveLinkBucket = async function resolveLinkBucket(
+  cwd: string,
+  args: AddArgs,
+  configEntry: InrepoPackage | undefined
+): Promise<PackageJsonBucket | undefined> {
+  if (!args.save) {
+    return undefined;
+  }
+  const bucket = args.packageJson ?? configEntry?.packageJson;
+  if (bucket != null) {
+    await assertPackageJsonLinkable(cwd);
+  }
+  return bucket;
+};
+
+/**
  * Vendor (or refresh) one package and record it in config.
  *
  * Under the global `--dry-run`, resolves the same pin and dependency plan but
  * writes no config, lockfile, package.json, or `inrepo_modules/` checkout.
+ *
+ * package.json is linked only when the package opts in, with `--dependency`
+ * or `-D` here or a `packageJson` bucket already in its config entry.
  * Only `--with-deps` touches the `.inrepo/` cache, because resolving the
  * closure needs the root's manifest at the pinned commit.
  */
@@ -260,14 +295,15 @@ export const performAdd = async function performAdd(
     globalKeep = await loadGlobalKeep(cwd);
   }
 
-  if (!opts.suppressBanners) {
-    intro(
-      `inrepo add${dryRun ? " (dry run)" : ""} — ${args.name}${args.dev ? " (dev)" : ""}`
-    );
-  }
-
   const lockEntry = modules[args.name];
   const configEntry = configByName.get(args.name);
+  const packageJson = await resolveLinkBucket(cwd, args, configEntry);
+
+  if (!opts.suppressBanners) {
+    intro(
+      `inrepo add${dryRun ? " (dry run)" : ""} — ${args.name}${packageJson ? ` (${packageJson})` : ""}`
+    );
+  }
   const pin = resolveExistingRootPin(args, {
     commit: lockEntry?.commit,
     gitUrl: configEntry?.git ?? lockEntry?.gitUrl,
@@ -286,7 +322,6 @@ export const performAdd = async function performAdd(
         // planWithDeps; stuffing it into `git` would look like an explicit
         // manual source and switch the root onto checkout workspace: ranges.
         commit: pin.commit,
-        dev: args.dev,
         exclude: pkgExclude,
         git: args.git,
         keep: pkgKeep,
@@ -302,7 +337,6 @@ export const performAdd = async function performAdd(
     );
     await preflightWithDeps(cwd, plan, {
       configByName,
-      dev: args.dev,
       globalExclude,
       globalKeep,
     });
@@ -310,9 +344,12 @@ export const performAdd = async function performAdd(
 
   const plannedRoot = plan?.graph.nodes.find((node) => node.root);
   const rootEntry: InrepoJsonEntry | null = args.save
-    ? { dev: args.dev, name: args.name }
+    ? { name: args.name }
     : null;
   if (rootEntry) {
+    if (args.packageJson != null) {
+      rootEntry.packageJson = args.packageJson;
+    }
     if (args.git !== undefined && args.git !== "") {
       rootEntry.git = args.git;
     }
@@ -330,7 +367,6 @@ export const performAdd = async function performAdd(
 
   const rootSpec: PackageSpec = {
     commit: pin.commit,
-    dev: args.dev,
     exclude: pkgExclude,
     git: pin.git,
     keep: pkgKeep,
@@ -341,6 +377,9 @@ export const performAdd = async function performAdd(
       plannedRoot?.repositoryDirectory ??
       pkgRepositoryDirectory,
   };
+  if (packageJson != null) {
+    rootSpec.packageJson = packageJson;
+  }
   const rootOpts: MaterializeOptions = {
     force:
       !hasConfigEntry &&
@@ -363,10 +402,7 @@ export const performAdd = async function performAdd(
   let vendored = new Map<string, MaterializeResult>();
   if (dryRun) {
     if (plan) {
-      vendored = await planPlannedDependencies(cwd, plan, {
-        configByName,
-        dev: args.dev,
-      });
+      vendored = await planPlannedDependencies(cwd, plan, { configByName });
     }
     root = await planMaterialize(cwd, rootSpec, rootOpts);
   } else if (plan) {
@@ -378,7 +414,6 @@ export const performAdd = async function performAdd(
     }
     vendored = await vendorPlannedDependencies(cwd, plan, {
       configByName,
-      dev: args.dev,
       globalExclude,
       globalKeep,
     });
@@ -396,7 +431,7 @@ export const performAdd = async function performAdd(
   }
 
   const result: AddResult = {
-    package: { ...root, dev: args.dev },
+    package: root,
     saved: args.save,
   };
   if (plan) {
@@ -480,11 +515,28 @@ export const promptAddArgs = async function promptAddArgs(
     return onCancel();
   }
 
-  const dev = await confirm({
-    initialValue: false,
-    message: "Save under devDependencies?",
+  const link = await select<"none" | PackageJsonBucket>({
+    initialValue: "none",
+    message: "Link it into package.json?",
+    options: [
+      {
+        hint: "vendor source only; package.json is not changed",
+        label: "Do not link",
+        value: "none",
+      },
+      {
+        hint: "file:inrepo_modules/<name>",
+        label: "dependencies",
+        value: "dependencies",
+      },
+      {
+        hint: "file:inrepo_modules/<name>",
+        label: "devDependencies",
+        value: "devDependencies",
+      },
+    ],
   });
-  if (isCancel(dev)) {
+  if (isCancel(link)) {
     return onCancel();
   }
 
@@ -502,13 +554,15 @@ export const promptAddArgs = async function promptAddArgs(
 
   const trimmedGit = isString(git) ? git.trim() : "";
   const trimmedRef = isString(ref) ? ref.trim() : "";
-  // SAFETY: value was parsed or constructed by the surrounding function before this assertion.
-  return {
-    dev,
+  const args: AddArgs = {
     git: trimmedGit === "" ? undefined : trimmedGit,
     name: name.trim(),
     ref: trimmedRef === "" ? undefined : trimmedRef,
     save: true,
     withDeps,
   };
+  if (link !== "none") {
+    args.packageJson = link;
+  }
+  return args;
 };

@@ -61,9 +61,9 @@ describe("loadConfig", () => {
         keep: ["src", "package.json"],
         packages: [
           {
-            dev: true,
             git: "https://example.com/a.git",
             name: "a",
+            packageJson: "devDependencies",
             ref: "main",
           },
         ],
@@ -73,7 +73,12 @@ describe("loadConfig", () => {
     const cfg = await loadConfig(cwd);
     expect(cfg.source).toBe("inrepo.json");
     expect(cfg.packages).toEqual([
-      { dev: true, git: "https://example.com/a.git", name: "a", ref: "main" },
+      {
+        git: "https://example.com/a.git",
+        name: "a",
+        packageJson: "devDependencies",
+        ref: "main",
+      },
     ]);
     expect(cfg.exclude).toEqual([".git", "/^docs\\//"]);
     expect(cfg.keep).toEqual(["src", "package.json"]);
@@ -82,7 +87,10 @@ describe("loadConfig", () => {
   test("accepts a bare JSON array of packages (no root exclude/keep)", async () => {
     await writeFile(
       nodePath.join(cwd, "inrepo.json"),
-      JSON.stringify([{ name: "a" }, { dev: false, name: "b" }]),
+      JSON.stringify([
+        { name: "a" },
+        { name: "b", packageJson: "dependencies" },
+      ]),
       "utf-8"
     );
     const cfg = await loadConfig(cwd);
@@ -171,15 +179,57 @@ describe("loadConfig", () => {
     await expect(loadConfig(cwd)).rejects.toThrow(/packages\[1\]\.name/u);
   });
 
-  test("rejects bad git/ref/dev types", async () => {
+  test("rejects the legacy dev field with migration guidance", async () => {
+    for (const dev of [true, false]) {
+      await writeFile(
+        nodePath.join(cwd, "inrepo.json"),
+        JSON.stringify({ packages: [{ dev, name: "a" }] }),
+        "utf-8"
+      );
+      await expect(loadConfig(cwd)).rejects.toMatchObject({
+        code: "CONFIG_INVALID",
+      });
+      await expect(loadConfig(cwd)).rejects.toThrow(
+        /packages\[0\]\.dev is no longer supported.*Remove "dev".*"packageJson": "dependencies".*"packageJson": "devDependencies"/u
+      );
+    }
+  });
+
+  test("rejects the legacy dev field in package.json#inrepo too", async () => {
     await writeFile(
-      nodePath.join(cwd, "inrepo.json"),
-      JSON.stringify({ packages: [{ dev: "yes", name: "a" }] }),
+      nodePath.join(cwd, "package.json"),
+      JSON.stringify({ inrepo: [{ dev: true, name: "a" }], name: "host" }),
       "utf-8"
     );
     await expect(loadConfig(cwd)).rejects.toThrow(
-      /packages\[0\]\.dev must be a boolean/u
+      /packages\[0\]\.dev is no longer supported/u
     );
+  });
+
+  test("accepts packageJson buckets and rejects anything else", async () => {
+    await writeFile(
+      nodePath.join(cwd, "package.json"),
+      JSON.stringify({
+        inrepo: [{ name: "a", packageJson: "dependencies" }, { name: "b" }],
+        name: "host",
+      }),
+      "utf-8"
+    );
+    expect((await loadConfig(cwd)).packages).toEqual([
+      { name: "a", packageJson: "dependencies" },
+      { name: "b" },
+    ]);
+
+    for (const packageJson of ["peerDependencies", true, "devdependencies"]) {
+      await writeFile(
+        nodePath.join(cwd, "inrepo.json"),
+        JSON.stringify({ packages: [{ name: "a", packageJson }] }),
+        "utf-8"
+      );
+      await expect(loadConfig(cwd)).rejects.toThrow(
+        /packages\[0\]\.packageJson must be "dependencies" or "devDependencies"/u
+      );
+    }
   });
 
   test("loads and validates version-qualified module identities", async () => {
