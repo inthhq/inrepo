@@ -49,7 +49,7 @@ for (const mode of MODES) {
       await cleanupTmpDir(cwd);
     });
 
-    test("add (default) vendors module, writes lockfile, updates config and package.json deps", async () => {
+    test("add (default) vendors module, writes lockfile, updates config, leaves package.json deps alone", async () => {
       const r = await runCli(["add", "--git", fx.url, "upstream"], {
         cwd,
         env: envFor(mode),
@@ -78,9 +78,8 @@ for (const mode of MODES) {
       ).toBe(fx.c2);
 
       const pkg = await readJson(nodePath.join(cwd, "package.json"));
-      expect(pkg.dependencies).toEqual({
-        upstream: "file:inrepo_modules/upstream",
-      });
+      expect(pkg.dependencies).toBeUndefined();
+      expect(pkg.devDependencies).toBeUndefined();
 
       const cfg = await readConfig(cwd, mode);
       expect(cfg.packages).toEqual([{ git: fx.url, name: "upstream" }]);
@@ -102,7 +101,7 @@ for (const mode of MODES) {
       }
     });
 
-    test("add -D wires devDependencies and toggling off via add restores dependencies", async () => {
+    test("add -D links devDependencies; re-adding keeps the link; --dependency moves it", async () => {
       const r1 = await runCli(["add", "-D", "--git", fx.url, "upstream"], {
         cwd,
         env: envFor(mode),
@@ -113,25 +112,167 @@ for (const mode of MODES) {
         upstream: "file:inrepo_modules/upstream",
       });
       expect(pkg.dependencies).toBeUndefined();
-
       let cfg = await readConfig(cwd, mode);
       expect(cfg.packages).toEqual([
-        { dev: true, git: fx.url, name: "upstream" },
+        { git: fx.url, name: "upstream", packageJson: "devDependencies" },
       ]);
 
+      // No link flag: the recorded choice stays and is re-applied.
       const r2 = await runCli(["add", "--git", fx.url, "upstream"], {
         cwd,
         env: envFor(mode),
       });
       expect(r2.exitCode).toBe(0);
       pkg = await readJson(nodePath.join(cwd, "package.json"));
+      expect(pkg.devDependencies).toEqual({
+        upstream: "file:inrepo_modules/upstream",
+      });
+      cfg = await readConfig(cwd, mode);
+      expect(cfg.packages).toEqual([
+        { git: fx.url, name: "upstream", packageJson: "devDependencies" },
+      ]);
+
+      const r3 = await runCli(
+        ["add", "--dependency", "--git", fx.url, "upstream"],
+        { cwd, env: envFor(mode) }
+      );
+      expect(r3.exitCode).toBe(0);
+      pkg = await readJson(nodePath.join(cwd, "package.json"));
       expect(pkg.dependencies).toEqual({
         upstream: "file:inrepo_modules/upstream",
       });
       expect(pkg.devDependencies).toBeUndefined();
-
       cfg = await readConfig(cwd, mode);
-      expect(cfg.packages).toEqual([{ git: fx.url, name: "upstream" }]);
+      expect(cfg.packages).toEqual([
+        { git: fx.url, name: "upstream", packageJson: "dependencies" },
+      ]);
+    });
+
+    test("--dev and --dev-dependency are aliases for -D", async () => {
+      for (const flag of ["--dev", "--dev-dependency"]) {
+        const r = await runCli(["add", flag, "--git", fx.url, "upstream"], {
+          cwd,
+          env: envFor(mode),
+        });
+        expect(r.exitCode).toBe(0);
+        const pkg = await readJson(nodePath.join(cwd, "package.json"));
+        expect(pkg.devDependencies).toEqual({
+          upstream: "file:inrepo_modules/upstream",
+        });
+      }
+    });
+
+    test("sync links only opted-in packages, is idempotent, and moves buckets from config", async () => {
+      await writeFile(
+        nodePath.join(cwd, "package.json"),
+        `${JSON.stringify(
+          {
+            dependencies: { "source-only": "^1.0.0" },
+            devDependencies: { unrelated: "1.0.0" },
+            name: "host",
+            version: "0.0.0",
+          },
+          null,
+          2
+        )}\n`,
+        "utf-8"
+      );
+      await writeConfig(cwd, mode, {
+        packages: [
+          { git: fx.url, name: "source-only" },
+          { git: fx.url, name: "linked", packageJson: "dependencies" },
+          { git: fx.url, name: "@scope/tool", packageJson: "devDependencies" },
+        ],
+      });
+
+      const expected = {
+        dependencies: {
+          linked: "file:inrepo_modules/linked",
+          "source-only": "^1.0.0",
+        },
+        devDependencies: {
+          "@scope/tool": "file:inrepo_modules/@scope/tool",
+          unrelated: "1.0.0",
+        },
+      };
+      for (let run = 0; run < 2; run += 1) {
+        const r = await runCli(["sync"], { cwd, env: envFor(mode) });
+        expect(r.exitCode).toBe(0);
+        const pkg = await readJson(nodePath.join(cwd, "package.json"));
+        expect(pkg.dependencies).toEqual(expected.dependencies);
+        expect(pkg.devDependencies).toEqual(expected.devDependencies);
+      }
+      expect(
+        existsSync(nodePath.join(cwd, "inrepo_modules", "source-only"))
+      ).toBe(true);
+
+      await writeConfig(cwd, mode, {
+        packages: [
+          { git: fx.url, name: "source-only" },
+          { git: fx.url, name: "linked", packageJson: "devDependencies" },
+          { git: fx.url, name: "@scope/tool", packageJson: "devDependencies" },
+        ],
+      });
+      const moved = await runCli(["sync"], { cwd, env: envFor(mode) });
+      expect(moved.exitCode).toBe(0);
+      const pkg = await readJson(nodePath.join(cwd, "package.json"));
+      expect(pkg.dependencies).toEqual({ "source-only": "^1.0.0" });
+      expect(pkg.devDependencies).toEqual({
+        ...expected.devDependencies,
+        linked: "file:inrepo_modules/linked",
+      });
+    });
+
+    test("turning linking off leaves the existing package.json entry untouched", async () => {
+      expect(
+        (
+          await runCli(["add", "--dependency", "--git", fx.url, "upstream"], {
+            cwd,
+            env: envFor(mode),
+          })
+        ).exitCode
+      ).toBe(0);
+      await writeConfig(cwd, mode, {
+        packages: [{ git: fx.url, name: "upstream" }],
+      });
+      const r = await runCli(["sync"], { cwd, env: envFor(mode) });
+      expect(r.exitCode).toBe(0);
+      const pkg = await readJson(nodePath.join(cwd, "package.json"));
+      expect(pkg.dependencies).toEqual({
+        upstream: "file:inrepo_modules/upstream",
+      });
+    });
+
+    test("an invalid package.json fails an explicit link before anything is vendored", async () => {
+      const broken =
+        mode === "inrepo.json"
+          ? `${JSON.stringify({ dependencies: [], name: "host" })}\n`
+          : `${JSON.stringify({ dependencies: [], inrepo: [], name: "host" })}\n`;
+      await writeFile(nodePath.join(cwd, "package.json"), broken, "utf-8");
+      if (mode === "inrepo.json") {
+        await writeConfig(cwd, mode, { packages: [] });
+      }
+
+      const add = await runCli(
+        ["add", "--json", "--dependency", "--git", fx.url, "upstream"],
+        { cwd, env: envFor(mode) }
+      );
+      expect(add.exitCode).toBe(2);
+      // SAFETY: --json prints exactly one envelope on stdout.
+      const envelope = JSON.parse(add.stdout) as {
+        ok: boolean;
+        error: { code: string; message: string };
+      };
+      expect(envelope.ok).toBe(false);
+      expect(envelope.error.code).toBe("CONFIG_INVALID");
+      expect(envelope.error.message).toMatch(
+        /"dependencies" must be a JSON object/u
+      );
+      expect(existsSync(nodePath.join(cwd, "inrepo_modules"))).toBe(false);
+      expect(existsSync(nodePath.join(cwd, "inrepo.lock.json"))).toBe(false);
+      expect(await readFile(nodePath.join(cwd, "package.json"), "utf-8")).toBe(
+        broken
+      );
     });
 
     test("add --ref pins to a specific commit SHA and records ref in config", async () => {

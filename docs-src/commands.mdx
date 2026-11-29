@@ -87,7 +87,8 @@ interface PackageStatus {
   name: string;
   /** Storage identity under inrepo_modules/ (name@version for --with-deps dependencies). */
   module: string;
-  dev: boolean;
+  /** Root package.json bucket the package is linked into; null when source-only. */
+  packageJson: "dependencies" | "devDependencies" | null;
   /** True when the package is declared in the config (not only in the lockfile). */
   configured: boolean;
   git: string | null;
@@ -160,28 +161,29 @@ Errors: `PACKAGE_NOT_FOUND` when `<name>` is neither configured nor locked. `det
 ## inrepo add
 
 ```bash
-inrepo add [-D|--dev] <name> [--git <url>] [--repository-directory <path>] [--ref <ref>] [--with-deps] [--no-save]
+inrepo add [--dependency|-D] <name> [--git <url>] [--repository-directory <path>] [--ref <ref>] [--with-deps] [--no-save]
 ```
 
-Pins a package, builds its checkout in `inrepo_modules/<name>/`, links it in the root `package.json`, and records it in the config. Running `add` again for a package that is already vendored refreshes its pin.
+Pins a package, builds its checkout in `inrepo_modules/<name>/`, and records it in the config. It links the checkout into the root `package.json` only when you pass `--dependency` or `-D`, or when the config entry already sets `packageJson`. Running `add` again for a package that is already vendored refreshes its pin and keeps its recorded link choice unless a link flag changes it.
 
 | Flag | Meaning |
 | --- | --- |
-| `-D`, `--dev` | Link under `devDependencies` instead of `dependencies`. |
+| `--dependency` | Link the checkout into `package.json#dependencies` and record `"packageJson": "dependencies"`. |
+| `-D`, `--dev-dependency`, `--dev` | Link the checkout into `package.json#devDependencies` and record `"packageJson": "devDependencies"`. Cannot be combined with `--dependency`. |
 | `--git <url>` | Clone URL. Required when the npm registry has no usable repository for the package. |
 | `--repository-directory <path>` | Package root inside a monorepo checkout. |
 | `--ref <ref>` | Branch, tag, or commit to pin. |
 | `--with-deps` | Also vendor the runtime dependency closure and record the graph in the lockfile. Cannot be combined with `--no-save`. |
-| `--no-save` | Do not write the config entry. Also skips first-time setup. |
+| `--no-save` | Do not write the config entry. Also skips first-time setup, and never links into `package.json`. Cannot be combined with a link flag. |
 
-Writes: config, `inrepo.lock.json`, `package.json`, `inrepo_modules/<name>/`, and caches under `.inrepo/`.
+Writes: config, `inrepo.lock.json`, `inrepo_modules/<name>/`, and caches under `.inrepo/`. Writes `package.json` only when the package is linked.
 
 Dry run: resolves the commit (and, with `--with-deps`, the whole closure) and reports what it would vendor. It writes no config, lockfile, `package.json`, or checkout. Only `--with-deps` fills the `.inrepo/` cache, because resolving dependencies needs the root's manifest at the pinned commit. A dry run in a project without config does not create one.
 
 ```ts
 interface AddResult {
   /** The package named on the command line. */
-  package: MaterializeResult & { dev: boolean };
+  package: MaterializeResult;
   /** Whether the package is (or, under --dry-run, would be) recorded in config. */
   saved: boolean;
   /** --with-deps only: every dependency in resolution order. */
@@ -205,6 +207,8 @@ interface MaterializeResult {
   previousCommit: string | null;
   ref: string | null;
   repositoryDirectory: string | null;
+  /** package.json bucket the checkout is (or would be) linked into; null when source-only. */
+  packageJson: "dependencies" | "devDependencies" | null;
 }
 
 type MaterializeAction =
@@ -225,6 +229,7 @@ Errors:
 - `UPSTREAM_UNAVAILABLE`: git clone or fetch failed, or the registry request failed.
 - `UNCAPTURED_EDITS`: the package is already vendored and its checkout has edits that are not in `inrepo_patches/`.
 - `PATCH_APPLY_FAILED`: a committed patch does not apply to the pinned commit.
+- `CONFIG_INVALID`: the package is linked but `package.json` is missing or malformed. Nothing is vendored.
 - `ERROR`: `--with-deps` could not resolve the closure, for example an unsatisfiable range or an unsupported dependency source. The message names the dependency and the reason.
 
 ## inrepo sync
@@ -237,7 +242,9 @@ Rebuilds every checkout in `inrepo_modules/` from `inrepo.lock.json` plus `inrep
 
 `sync` refuses to overwrite a checkout with uncaptured edits. `--force` discards them after saving a copy under `.inrepo/backups/`; the backup path is returned in `backup`.
 
-Writes: `inrepo_modules/`, `inrepo.lock.json` (new pins only), `package.json`, and `.inrepo/`. First-time setup can also write the config and `.gitignore`.
+Packages whose config sets `packageJson` are linked into that root `package.json` bucket. Other packages never change `package.json`. When any package is linked, a missing or malformed `package.json` fails the run with `CONFIG_INVALID` before any checkout is rebuilt.
+
+Writes: `inrepo_modules/`, `inrepo.lock.json` (new pins only), `.inrepo/`, and `package.json` for linked packages. First-time setup can also write the config and `.gitignore`.
 
 Dry run: reports a `would-*` or `unchanged` action per package and writes nothing. It does not run first-time setup, so a project without config fails with `CONFIG_NOT_FOUND`. It still fails with `UNCAPTURED_EDITS` when a real sync would.
 

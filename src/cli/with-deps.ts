@@ -277,11 +277,9 @@ export const planWithDeps = async function planWithDeps(
 /** Turn a resolved dependency into the spec `materializePackage` expects. */
 export const dependencySpec = function dependencySpec(
   node: ResolvedNode,
-  dev: boolean,
   config: InrepoPackage | undefined
 ): PackageSpec {
   const spec: PackageSpec = {
-    dev,
     git: node.gitUrl,
     module: node.module,
     name: node.name,
@@ -294,6 +292,10 @@ export const dependencySpec = function dependencySpec(
   }
   if (config?.keep !== undefined) {
     spec.keep = config.keep;
+  }
+  // A dependency is linked only when its own config entry opts in.
+  if (config?.packageJson !== undefined) {
+    spec.packageJson = config.packageJson;
   }
   if (node.ref != null) {
     spec.ref = node.ref;
@@ -312,18 +314,13 @@ export const preflightWithDeps = async function preflightWithDeps(
   cwd: string,
   plan: WithDepsPlan,
   input: {
-    dev: boolean;
     globalExclude: string[];
     globalKeep: string[];
     configByName: Map<string, InrepoPackage>;
   }
 ): Promise<void> {
   for (const node of plan.pending) {
-    const spec = dependencySpec(
-      node,
-      input.dev,
-      input.configByName.get(node.module)
-    );
+    const spec = dependencySpec(node, input.configByName.get(node.module));
     const pristine = await ensurePristine({
       artifact: node.artifact,
       commit: node.commit,

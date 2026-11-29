@@ -141,7 +141,7 @@ const CONDITION_LABEL = {
 const renderPackage = function renderPackage(pkg: PackageStatus): string[] {
   const ref = pkg.ref ?? "default branch";
   const lines = [
-    `${pkg.name}${pkg.dev ? " (dev)" : ""}  @ ${short(pkg.commit)} (${ref})  ${patchLabel(pkg)}`,
+    `${pkg.name}${pkg.packageJson ? ` (${pkg.packageJson})` : ""}  @ ${short(pkg.commit)} (${ref})  ${patchLabel(pkg)}`,
     `  state: ${CONDITION_LABEL[pkg.condition]}`,
   ];
   const changed = pkg.checkout.changedFiles ?? [];

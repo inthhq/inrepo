@@ -5,6 +5,7 @@ import { isJsonObject, isString } from "../json/unknown.js";
 import type { JsonObject, JsonValue } from "../json/unknown.js";
 import { inrepoConfigPath } from "../paths/inrepo-config-path.js";
 import { normalizeRepositoryDirectory } from "../registry/normalize-repository-directory.js";
+import type { PackageJsonBucket } from "../types/package-json-bucket.js";
 import { defaultInrepoJsonSchemaRef } from "./default-inrepo-json-schema-ref.js";
 
 export interface InrepoJsonEntry {
@@ -14,7 +15,11 @@ export interface InrepoJsonEntry {
   /** null explicitly clears a previously recorded package subdirectory. */
   repositoryDirectory?: string | null;
   ref?: string;
-  dev?: boolean;
+  /**
+   * package.json link bucket. Omitted keeps whatever the existing entry
+   * records; null removes it, so the package becomes source-only.
+   */
+  packageJson?: PackageJsonBucket | null;
 }
 
 interface InrepoFileData {
@@ -108,20 +113,19 @@ export const upsertInrepoJson = async function upsertInrepoJson(
     next.repositoryDirectory = repositoryDirectory;
   }
 
+  if (entry.packageJson != null) {
+    next.packageJson = entry.packageJson;
+  }
+
   if (ix === -1) {
-    if (entry.dev === true) {
-      next.dev = true;
-    }
     data.packages.push(next);
   } else {
     const merged = { ...data.packages[ix], ...next };
     if (entry.repositoryDirectory === null || repositoryDirectory === null) {
       delete merged.repositoryDirectory;
     }
-    if (entry.dev === true) {
-      merged.dev = true;
-    } else {
-      delete merged.dev;
+    if (entry.packageJson === null) {
+      delete merged.packageJson;
     }
     data.packages[ix] = merged;
   }

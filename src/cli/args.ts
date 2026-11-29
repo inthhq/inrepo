@@ -59,7 +59,16 @@ export const parseAddArgs = function parseAddArgs(argv: string[]): AddArgs {
   try {
     const parsed = parseCommandArgs(argv, {
       flags: {
-        dev: { defaultValue: false, names: ["-D", "--dev"], type: "boolean" },
+        dependency: {
+          defaultValue: false,
+          names: ["--dependency"],
+          type: "boolean",
+        },
+        devDependency: {
+          defaultValue: false,
+          names: ["-D", "--dev", "--dev-dependency"],
+          type: "boolean",
+        },
         git: { names: ["--git"], type: "string", valueName: "url" },
         ref: { names: ["--ref"], type: "string", valueName: "ref" },
         repositoryDirectory: {
@@ -109,8 +118,24 @@ export const parseAddArgs = function parseAddArgs(argv: string[]): AddArgs {
       throw usageError("--with-deps cannot be combined with --no-save");
     }
 
+    if (parsed.flags.dependency && parsed.flags.devDependency) {
+      throw usageError(
+        "--dependency cannot be combined with -D/--dev-dependency; pick one package.json bucket"
+      );
+    }
+    let linkFlag: string | null = null;
+    if (parsed.flags.dependency) {
+      linkFlag = "--dependency";
+    } else if (parsed.flags.devDependency) {
+      linkFlag = "--dev-dependency";
+    }
+    // A managed package.json link is replayed by `sync` from config, so it
+    // needs a persisted config entry.
+    if (linkFlag != null && !parsed.flags.save) {
+      throw usageError(`${linkFlag} cannot be combined with --no-save`);
+    }
+
     const args: AddArgs = {
-      dev: parsed.flags.dev,
       git: parsed.flags.git?.trim() || undefined,
       name: parsed.positionals.name,
       ref: parsed.flags.ref?.trim() || undefined,
@@ -119,6 +144,11 @@ export const parseAddArgs = function parseAddArgs(argv: string[]): AddArgs {
     };
     if (repositoryDirectory != null) {
       args.repositoryDirectory = repositoryDirectory;
+    }
+    if (parsed.flags.dependency) {
+      args.packageJson = "dependencies";
+    } else if (parsed.flags.devDependency) {
+      args.packageJson = "devDependencies";
     }
     return args;
   } catch (error) {

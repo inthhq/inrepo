@@ -163,7 +163,7 @@ Do not commit these:
 - `inrepo_modules/<package>/` is rebuilt by `inrepo sync`.
 - `.inrepo/` stores cache, state, and backups.
 
-The package you add is wired into your root `package.json` as a local `file:inrepo_modules/<package>` dependency. Graph-managed transitive instances are reached through their recorded dependency edges instead of becoming host dependency keys. Use `npx inrepo add <package> -D` or `"dev": true` in config when the root should land in `devDependencies`.
+`inrepo add` vendors source only and leaves your root `package.json` alone. To install the checkout as a local `file:inrepo_modules/<package>` dependency, pass `--dependency` (for `dependencies`) or `-D` (for `devDependencies`), or set `"packageJson"` in the package's config entry. Graph-managed transitive instances are reached through their recorded dependency edges instead of becoming host dependency keys.
 
 ## Config
 
@@ -177,7 +177,7 @@ Prefer `inrepo.json` at the project root:
       "git": "https://github.com/owner/repo",
       "repositoryDirectory": "packages/example-package",
       "ref": "main",
-      "dev": false,
+      "packageJson": "dependencies",
       "keep": ["src", "package.json"],
       "exclude": ["test", "/\\.snap$/"]
     }
@@ -194,7 +194,7 @@ You can also put the same object under `package.json#inrepo`.
 - `git` is optional when npm metadata can resolve the GitHub repository.
 - `repositoryDirectory` selects the package root inside a monorepo. npm's `repository.directory` is discovered automatically; use `--repository-directory <path>` with a manual `--git` source.
 - `ref` can be a branch, tag, or commit before the lockfile resolves the exact commit.
-- `dev` chooses `devDependencies` instead of `dependencies`.
+- `packageJson` is `"dependencies"` or `"devDependencies"` to link the checkout into that root `package.json` bucket. Omit it to vendor source only. The old `dev` field is rejected; see the config docs for the migration.
 - `keep` allowlists paths before exclusions run.
 - `exclude` removes literal relative paths or slash-delimited regex matches.
 

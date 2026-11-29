@@ -30,6 +30,7 @@ import { readSeriesHeaders } from "../series/read-patch-header.js";
 import { inspectSeriesRebase } from "../series/rebase-series.js";
 import { isUpdateInProgress, readUpdateState } from "../series/update-state.js";
 import type { LockModule } from "../types/lock-module.js";
+import type { PackageJsonBucket } from "../types/package-json-bucket.js";
 
 /** Overall condition of one package, most urgent first. */
 export type PackageCondition =
@@ -106,7 +107,8 @@ export interface StatusUpdate {
 export interface PackageStatus {
   name: string;
   module: string;
-  dev: boolean;
+  /** Root package.json bucket this package is linked into; null when source-only. */
+  packageJson: PackageJsonBucket | null;
   /** True when the package is declared in the inrepo config. */
   configured: boolean;
   git: string | null;
@@ -450,12 +452,12 @@ export const readPackageStatus = async function readPackageStatus(
     commit: lockEntry?.commit ?? null,
     condition,
     configured: input.configured,
-    dev: pkg.dev === true,
     git: pkg.git ?? lockEntry?.gitUrl ?? null,
     lockedRef: lockEntry?.ref ?? null,
     module,
     name: pkg.name,
     nextActions: nextActionsFor(pkg.name, condition, patches.format),
+    packageJson: pkg.packageJson ?? null,
     patches,
     ref: pkg.ref ?? lockEntry?.ref ?? null,
     repositoryDirectory:

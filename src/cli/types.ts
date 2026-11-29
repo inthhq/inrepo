@@ -1,4 +1,5 @@
 import type { LockModule } from "../types/lock-module.js";
+import type { PackageJsonBucket } from "../types/package-json-bucket.js";
 import type { PublishedArtifact } from "../types/published-artifact.js";
 
 export interface AddArgs {
@@ -8,7 +9,11 @@ export interface AddArgs {
   repositoryDirectory?: string;
   ref?: string;
   save: boolean;
-  dev: boolean;
+  /**
+   * package.json bucket requested with `--dependency` or `-D`. Omitted leaves
+   * an existing config entry's choice alone and links nothing new.
+   */
+  packageJson?: PackageJsonBucket;
   /** Also vendor the package's transitive runtime dependency closure. */
   withDeps: boolean;
 }
@@ -53,7 +58,8 @@ export interface PackageSpec {
   ref?: string;
   /** Locked commit to reuse. Null/omitted fetches the moving tip of `ref`. */
   commit?: string | null;
-  dev?: boolean;
+  /** Link into this root package.json bucket; omitted means source-only. */
+  packageJson?: PackageJsonBucket;
   exclude?: string[];
   keep?: string[];
   /** Registry payload used only to fill files absent from the git checkout. */

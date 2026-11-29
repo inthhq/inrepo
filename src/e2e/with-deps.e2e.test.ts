@@ -152,10 +152,10 @@ describe("CLI: add --with-deps (e2e)", () => {
       "gamma@2.1.0": { version: "2.1.0" },
     });
 
+    // Linking is opt-in: a plain --with-deps add vendors source only.
     const pkg = await readJson(nodePath.join(cwd, "package.json"));
-    expect(pkg.dependencies).toEqual({
-      alpha: "file:inrepo_modules/alpha",
-    });
+    expect(pkg.dependencies).toBeUndefined();
+    expect(pkg.devDependencies).toBeUndefined();
   });
 
   test("sync and verify replay a committed graph with no registry access", async () => {

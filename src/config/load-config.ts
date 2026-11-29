@@ -10,6 +10,7 @@ import { normalizeRepositoryDirectory } from "../registry/normalize-repository-d
 import type { InrepoMirror } from "../types/inrepo-mirror.js";
 import type { InrepoPackage } from "../types/inrepo-package.js";
 import type { LoadedConfig } from "../types/loaded-config.js";
+import { isPackageJsonBucket } from "../types/package-json-bucket.js";
 import { validateExcludeList } from "./validate-exclude-list.js";
 import { validateKeepList } from "./validate-keep-list.js";
 import { validateMirrors } from "./validate-mirrors.js";
@@ -171,11 +172,20 @@ const validatePackage = function validatePackage(
     }
     pkg.ref = rec.ref.trim();
   }
-  if (rec.dev != null) {
-    if (!isBoolean(rec.dev)) {
-      throw new TypeError(`packages[${index}].dev must be a boolean when set`);
+  if ("dev" in rec) {
+    throw new Error(
+      `packages[${index}].dev is no longer supported: package.json linking is now opt-in. ` +
+        'Remove "dev" to vendor source only, or replace it with "packageJson": "dependencies" ' +
+        'or "packageJson": "devDependencies" to link the checkout into package.json.'
+    );
+  }
+  if (rec.packageJson != null) {
+    if (!isPackageJsonBucket(rec.packageJson)) {
+      throw new Error(
+        `packages[${index}].packageJson must be "dependencies" or "devDependencies" when set`
+      );
     }
-    pkg.dev = rec.dev;
+    pkg.packageJson = rec.packageJson;
   }
   if (rec.exclude != null) {
     pkg.exclude = validateExcludeList(

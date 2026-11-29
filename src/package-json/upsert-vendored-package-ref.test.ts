@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 
 import type { JsonObject } from "../json/unknown.js";
 import { cleanupTmpDir, makeTmpDir } from "../test-utils/tmp-dir.js";
-import { upsertRootPackageJsonDependency } from "./upsert-vendored-package-ref.js";
+import {
+  assertPackageJsonLinkable,
+  upsertRootPackageJsonDependency,
+} from "./upsert-vendored-package-ref.js";
 
 const readPkg = async function readPkg(cwd: string): Promise<JsonObject> {
   // SAFETY: value was parsed or constructed by the surrounding function before this assertion.
@@ -26,9 +29,44 @@ describe("upsertRootPackageJsonDependency", () => {
     await cleanupTmpDir(cwd);
   });
 
-  test("no-ops silently when package.json is missing", async () => {
-    await upsertRootPackageJsonDependency(cwd, "a", false);
+  test("fails when package.json is missing instead of creating one", async () => {
+    await expect(
+      upsertRootPackageJsonDependency(cwd, "a", "dependencies")
+    ).rejects.toThrow(/no package\.json in the project root/u);
+    await expect(assertPackageJsonLinkable(cwd)).rejects.toMatchObject({
+      code: "CONFIG_INVALID",
+    });
     expect(existsSync(nodePath.join(cwd, "package.json"))).toBe(false);
+  });
+
+  test("assertPackageJsonLinkable rejects malformed package.json without writing", async () => {
+    const path = nodePath.join(cwd, "package.json");
+    await writeFile(path, "{ not json", "utf-8");
+    await expect(assertPackageJsonLinkable(cwd)).rejects.toMatchObject({
+      code: "CONFIG_INVALID",
+    });
+    await writeFile(path, JSON.stringify({ devDependencies: "x" }), "utf-8");
+    await expect(assertPackageJsonLinkable(cwd)).rejects.toThrow(
+      /"devDependencies" must be a JSON object/u
+    );
+    expect(await readFile(path, "utf-8")).toBe('{"devDependencies":"x"}');
+  });
+
+  test("preserves unrelated keys and an unrelated empty bucket", async () => {
+    await writeFile(
+      nodePath.join(cwd, "package.json"),
+      JSON.stringify({
+        devDependencies: {},
+        name: "host",
+        scripts: { build: "tsc" },
+      }),
+      "utf-8"
+    );
+    await upsertRootPackageJsonDependency(cwd, "lodash", "dependencies");
+    const pkg = await readPkg(cwd);
+    expect(pkg.scripts).toEqual({ build: "tsc" });
+    expect(pkg.devDependencies).toEqual({});
+    expect(pkg.dependencies).toEqual({ lodash: "file:inrepo_modules/lodash" });
   });
 
   test("writes file: dependency for plain name", async () => {
@@ -37,7 +75,7 @@ describe("upsertRootPackageJsonDependency", () => {
       JSON.stringify({ name: "host" }),
       "utf-8"
     );
-    await upsertRootPackageJsonDependency(cwd, "lodash", false);
+    await upsertRootPackageJsonDependency(cwd, "lodash", "dependencies");
     const pkg = await readPkg(cwd);
     expect(pkg.dependencies).toEqual({ lodash: "file:inrepo_modules/lodash" });
   });
@@ -48,7 +86,11 @@ describe("upsertRootPackageJsonDependency", () => {
       JSON.stringify({ name: "host" }),
       "utf-8"
     );
-    await upsertRootPackageJsonDependency(cwd, "@clack/prompts", true);
+    await upsertRootPackageJsonDependency(
+      cwd,
+      "@clack/prompts",
+      "devDependencies"
+    );
     const pkg = await readPkg(cwd);
     expect(pkg.devDependencies).toEqual({
       "@clack/prompts": "file:inrepo_modules/@clack/prompts",
@@ -62,7 +104,7 @@ describe("upsertRootPackageJsonDependency", () => {
       JSON.stringify({ devDependencies: { lodash: "1.0.0" }, name: "host" }),
       "utf-8"
     );
-    await upsertRootPackageJsonDependency(cwd, "lodash", false);
+    await upsertRootPackageJsonDependency(cwd, "lodash", "dependencies");
     const pkg = await readPkg(cwd);
     expect(pkg.devDependencies).toBeUndefined();
     expect(pkg.dependencies).toEqual({ lodash: "file:inrepo_modules/lodash" });
@@ -77,7 +119,7 @@ describe("upsertRootPackageJsonDependency", () => {
       }),
       "utf-8"
     );
-    await upsertRootPackageJsonDependency(cwd, "lodash", false);
+    await upsertRootPackageJsonDependency(cwd, "lodash", "dependencies");
     const pkg = await readPkg(cwd);
     expect(pkg.packages).toBeUndefined();
   });
@@ -89,7 +131,7 @@ describe("upsertRootPackageJsonDependency", () => {
       "utf-8"
     );
     await expect(
-      upsertRootPackageJsonDependency(cwd, "lodash", false)
+      upsertRootPackageJsonDependency(cwd, "lodash", "dependencies")
     ).rejects.toThrow(/"dependencies" must be a JSON object/u);
   });
 });

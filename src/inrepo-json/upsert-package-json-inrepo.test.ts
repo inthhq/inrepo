@@ -73,12 +73,15 @@ describe("upsertPackageJsonInrepo", () => {
       )}\n`,
       "utf-8"
     );
-    await upsertPackageJsonInrepo(cwd, { dev: true, name: "b" });
+    await upsertPackageJsonInrepo(cwd, {
+      name: "b",
+      packageJson: "devDependencies",
+    });
     const pkg = await readPkg(cwd);
     expect(pkg.inrepo).toEqual({
       exclude: [".git"],
       keep: ["src"],
-      packages: [{ name: "a" }, { dev: true, name: "b" }],
+      packages: [{ name: "a" }, { name: "b", packageJson: "devDependencies" }],
     });
   });
 
@@ -135,11 +138,11 @@ describe("upsertPackageJsonInrepo", () => {
     });
   });
 
-  test("updates existing entry and toggles dev off when omitted", async () => {
+  test("updates existing entry and keeps packageJson when omitted", async () => {
     await writeFile(
       nodePath.join(cwd, "package.json"),
       `${JSON.stringify({
-        inrepo: { packages: [{ dev: true, name: "a" }] },
+        inrepo: { packages: [{ name: "a", packageJson: "devDependencies" }] },
         name: "host",
       })}\n`,
       "utf-8"
@@ -148,7 +151,7 @@ describe("upsertPackageJsonInrepo", () => {
     const pkg = await readPkg(cwd);
     // SAFETY: value was parsed or constructed by the surrounding function before this assertion.
     expect((pkg.inrepo as JsonObject).packages).toEqual([
-      { git: "https://x/a.git", name: "a" },
+      { git: "https://x/a.git", name: "a", packageJson: "devDependencies" },
     ]);
   });
 

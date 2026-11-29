@@ -11,6 +11,7 @@ inrepo pins upstream git repositories to exact commits and rebuilds `inrepo_modu
 
 - `inrepo_modules/` is generated. Edit files there, then run `inrepo patch <name> -m "<reason>"` before any `sync`, `update`, or `add`, or the edits are lost.
 - `-m` is required. Each `patch` run appends one numbered patch; give one reason per logical change.
+- `add` and `sync` vendor source only. They change `package.json` only for packages that opt in with `--dependency`, `-D`, or `"packageJson"` in config. Do not add a link flag just to read or patch a package's source.
 - Never hand-edit `inrepo.lock.json` or `inrepo_patches/**/*.patch`. Move pins with `inrepo update` or `inrepo add --ref`; change patches by editing the checkout and capturing again.
 - `inrepo sync --force` discards uncaptured edits (a backup goes to `.inrepo/backups/`). Do not use it to get past `UNCAPTURED_EDITS` unless discarding is intended.
 - Commit the config, `inrepo.lock.json`, and `inrepo_patches/`. Never commit `inrepo_modules/` or `.inrepo/`.
