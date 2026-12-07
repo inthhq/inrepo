@@ -174,4 +174,49 @@ describe("CLI --json: mirror (e2e)", () => {
     expect(error.code).toBe("UPSTREAM_UNAVAILABLE");
     expect(r.stdout + r.stderr).not.toContain("sekrit");
   });
+
+  test('history: "authors" reports commitCount and per-author breakdown in --json', async () => {
+    await writeFile(
+      nodePath.join(host, "inrepo.json"),
+      `${JSON.stringify({
+        mirrors: [
+          {
+            directory: "packages/sdk",
+            exclude: [String.raw`/\.test\.ts$/`],
+            git: "../public.git",
+            history: "authors",
+            name: "sdk",
+          },
+        ],
+        packages: [],
+      })}\n`,
+      "utf-8"
+    );
+    await writeFile(
+      nodePath.join(host, "packages/sdk/src/next.ts"),
+      "export const n = 2;\n",
+      "utf-8"
+    );
+    await runGit(["add", "-A"], host);
+    await runGit(
+      [
+        "commit",
+        "-q",
+        "--author=Alice <alice@example.com>",
+        "-m",
+        "alice commit",
+      ],
+      host
+    );
+
+    const r = await cli(["--dry-run"]);
+    expect(r.exitCode).toBe(0);
+    const mirror = onlyMirror(parseEnvelope(r));
+    expect(mirror.action).toBe("would-push");
+    expect(mirror.commitCount).toBe(2);
+    expect(mirror.authors).toEqual([
+      { count: 1, email: "alice@example.com", name: "Alice" },
+      { count: 1, email: "test@example.com", name: "Inrepo Test" },
+    ]);
+  });
 });

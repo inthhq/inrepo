@@ -37,6 +37,7 @@ Declare mirrors in `inrepo.json` (or `package.json#inrepo`):
 | `directory` | Directory in this repository, relative to the config, that becomes the target's root. Defaults to the config directory. |
 | `keep` | Path prefixes under `directory` to publish. When set, it must list at least one path, and nothing else is published. |
 | `exclude` | Paths or `/regex/` patterns under `directory` that are never published. A literal drops a file or a whole directory. A regex drops any file whose path, or any parent directory's path, matches. |
+| `history` | `"snapshot"` (default) publishes one commit per run. `"authors"` replays the source commit DAG onto the target tip, preserving each commit's author name, email, and dates while filtering every commit's tree and keeping commit messages sanitized (`Mirror <short sha>` + trailers). |
 
 `keep` and `exclude` follow the same rules as they do for vendored packages: `keep` runs first, then `exclude`. Root-level `keep` and `exclude` apply only to vendored packages, not to mirrors.
 

@@ -170,4 +170,6 @@ export interface MirrorArgs {
   overwrite: boolean;
   /** Subject line for the mirror commit. */
   message?: string;
+  /** Source revision to start replaying history after (for `history: "authors"`). */
+  since?: string;
 }

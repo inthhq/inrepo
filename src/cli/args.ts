@@ -341,6 +341,7 @@ export const parseMirrorArgs = function parseMirrorArgs(
           type: "boolean",
         },
         ref: { names: ["--ref"], type: "string", valueName: "ref" },
+        since: { names: ["--since"], type: "string", valueName: "rev" },
       },
       positionals: [{ name: "name" }],
     });
@@ -348,6 +349,10 @@ export const parseMirrorArgs = function parseMirrorArgs(
     const ref = parsed.flags.ref?.trim();
     if (parsed.flags.ref !== undefined && !ref) {
       throw new Error("--ref requires a value");
+    }
+    const since = parsed.flags.since?.trim();
+    if (parsed.flags.since !== undefined && !since) {
+      throw new Error("--since requires a value");
     }
     const message = parsed.flags.message?.trim();
     if (parsed.flags.message !== undefined && !message) {
@@ -364,6 +369,9 @@ export const parseMirrorArgs = function parseMirrorArgs(
     if (message) {
       args.message = message;
     }
+    if (since) {
+      args.since = since;
+    }
     return args;
   } catch (error) {
     if (!isCliError(error)) {
@@ -372,6 +380,7 @@ export const parseMirrorArgs = function parseMirrorArgs(
     return rethrowCommandArgError(error, {
       "--message": "-m requires a message",
       "--ref": "--ref requires a value",
+      "--since": "--since requires a value",
       "-m": "-m requires a message",
       UNEXPECTED_POSITIONAL: "mirror takes a single mirror <name>",
     });

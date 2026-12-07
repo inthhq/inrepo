@@ -184,4 +184,24 @@ describe("validateMirrors", () => {
       validateMirrors([{ branch: " main", git: "g", name: "n" }], "mirrors")
     ).toThrow(/branch must not start or end with whitespace/u);
   });
+
+  test("validates history mode and omits snapshot default", () => {
+    const [authors] = validateMirrors(
+      [{ git: "g", history: "authors", name: "n" }],
+      "mirrors"
+    );
+    expect(authors?.history).toBe("authors");
+
+    const [snapshot] = validateMirrors(
+      [{ git: "g", history: "snapshot", name: "n" }],
+      "mirrors"
+    );
+    expect(snapshot?.history).toBeUndefined();
+
+    for (const bad of [null, true, "", "commits", " authors"]) {
+      expect(() =>
+        validateMirrors([{ git: "g", history: bad, name: "n" }], "mirrors")
+      ).toThrow(/history must be "snapshot" or "authors"/u);
+    }
+  });
 });

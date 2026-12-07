@@ -13,6 +13,8 @@ import { runGitBytes, runGitInput } from "../git/run-git-input.js";
 import { runGit } from "../git/run-git.js";
 import type { JsonObject } from "../json/unknown.js";
 import type { InrepoMirror } from "../types/inrepo-mirror.js";
+import { replayAuthorHistory, resolveReplayBase } from "./replay-history.js";
+import type { MirrorAuthorCount } from "./replay-history.js";
 import { resolveTargetUrl } from "./resolve-target-url.js";
 import { selectMirrorPaths } from "./select-mirror-paths.js";
 
@@ -52,6 +54,8 @@ export interface MirrorOptions {
   overwrite: boolean;
   /** Subject line for the mirror commit. */
   message?: string;
+  /** Source revision to start replaying history after (for `history: "authors"`). */
+  since?: string;
 }
 
 export interface MirrorChange {
@@ -67,8 +71,12 @@ export interface MirrorResult {
   previousTip: string | null;
   /** True when the target already holds exactly this content. */
   upToDate: boolean;
-  /** Mirror commit built by this run; null when up to date. */
+  /** Mirror tip commit built by this run; null when up to date. */
   commit: string | null;
+  /** Number of commits built (0 when up to date, 1 for snapshot, >=1 for authors). */
+  commitCount: number;
+  /** Per-author commit counts when `history: "authors"` replays commits. */
+  authors?: MirrorAuthorCount[];
   /** True when the commit was pushed (false on a dry run). */
   pushed: boolean;
   changes: MirrorChange[];
@@ -124,7 +132,12 @@ const resolveSourceTree = async function resolveSourceTree(
   cwd: string,
   mirror: InrepoMirror,
   ref: string
-): Promise<{ identity: string; sourceCommit: string; tree: string }> {
+): Promise<{
+  identity: string;
+  relDir: string;
+  sourceCommit: string;
+  tree: string;
+}> {
   let prefix: string;
   try {
     // Keep path whitespace: strip only git's terminating newline.
@@ -155,10 +168,11 @@ const resolveSourceTree = async function resolveSourceTree(
   const relDir = nodePath.posix
     .join(prefix, mirror.directory ?? "")
     .replace(/\/+$/u, "");
+  const normalizedRelDir = relDir === "." ? "" : relDir;
   const spec =
-    relDir === "." || relDir === ""
+    normalizedRelDir === ""
       ? `${sourceCommit}^{tree}`
-      : `${sourceCommit}:${relDir}`;
+      : `${sourceCommit}:${normalizedRelDir}`;
   const tree = await tryCapture(
     ["rev-parse", "--verify", "--end-of-options", spec],
     cwd
@@ -186,7 +200,12 @@ const resolveSourceTree = async function resolveSourceTree(
     .update(configDir, "utf-8")
     .digest("hex")
     .slice(0, 12);
-  return { identity: `${mirror.name}@${dirHash}`, sourceCommit, tree };
+  return {
+    identity: `${mirror.name}@${dirHash}`,
+    relDir: normalizedRelDir,
+    sourceCommit,
+    tree,
+  };
 };
 
 // ignoreBOM: a leading U+FEFF is part of the file name, not an encoding marker.
@@ -672,6 +691,8 @@ const redactedError = function redactedError(error: Error): Error {
 interface MirrorSource {
   /** `<name>@<12-hex sha256 of the config dir>`, recorded in the name trailer. */
   identity: string;
+  /** Repo-root relative POSIX path to the mirrored directory, or "" for repo root. */
+  relDir: string;
   sourceCommit: string;
   entries: TreeEntry[];
   included: Set<string>;
@@ -752,7 +773,7 @@ const prepareSource = async function prepareSource(
   mirror: InrepoMirror,
   ref: string
 ): Promise<MirrorSource> {
-  const { identity, sourceCommit, tree } = await resolveSourceTree(
+  const { identity, relDir, sourceCommit, tree } = await resolveSourceTree(
     cwd,
     mirror,
     ref
@@ -781,8 +802,30 @@ const prepareSource = async function prepareSource(
     excludedCount: selection.excluded.length,
     identity,
     included,
+    relDir,
     sourceCommit,
   };
+};
+
+/** Extract the verified source commit recorded on `tip`, or null when `tip` is not a matching mirror commit. */
+const readPreviousMirrorSource = async function readPreviousMirrorSource(
+  scratch: Scratch,
+  tip: string,
+  tipTree: string,
+  sourceCommitLength: number,
+  identity: string
+): Promise<string | null> {
+  const trailers = await readMirrorTrailers(scratch, tip);
+  const oid = new RegExp(`^[0-9a-f]{${sourceCommitLength}}$`, "u");
+  if (
+    trailers.source == null ||
+    !oid.test(trailers.source) ||
+    trailers.tree !== tipTree ||
+    trailers.name !== identity
+  ) {
+    return null;
+  }
+  return trailers.source;
 };
 
 const publish = async function publish(
@@ -792,7 +835,16 @@ const publish = async function publish(
   source: MirrorSource,
   scratch: Scratch
 ): Promise<MirrorResult> {
-  const { sourceCommit, entries, identity, included } = source;
+  const { sourceCommit, entries, identity, included, relDir } = source;
+  const preserveAuthors = mirror.history === "authors";
+  if (!preserveAuthors && opts.since !== undefined) {
+    throw new InrepoError(
+      "USAGE",
+      `Mirror "${mirror.name}": --since can only be used with mirrors configured with "history": "authors".`,
+      { details: { mirror: mirror.name, since: opts.since } }
+    );
+  }
+
   const ref = `refs/heads/${mirror.branch}`;
   await runGit(["check-ref-format", ref], { env: scratch.env });
   const url = resolveTargetUrl(cwd, mirror.git);
@@ -819,11 +871,12 @@ const publish = async function publish(
     previousTip: tip,
     sourceCommit,
   };
-  if (tipTree === newTree) {
+  if (!preserveAuthors && tipTree === newTree) {
     return {
       ...base,
       changes: [],
       commit: null,
+      commitCount: 0,
       pushed: false,
       upToDate: true,
     };
@@ -841,28 +894,112 @@ const publish = async function publish(
   }
 
   const changes = await listChanges(scratch, tipTree, newTree);
-  const commitArgs = [
-    "-c",
-    "user.useConfigOnly=true",
-    // The message is passed as UTF-8; record it as such.
-    "-c",
-    "i18n.commitEncoding=UTF-8",
-    "commit-tree",
-    newTree,
-  ];
-  if (tip != null) {
-    commitArgs.push("-p", tip);
+  const env = await commitEnv(cwd, scratch);
+
+  let commit: string;
+  let commitCount = 1;
+  let authors: MirrorAuthorCount[] | undefined;
+
+  if (preserveAuthors) {
+    const committerName = env.GIT_COMMITTER_NAME?.trim() ?? "";
+    const committerEmail = env.GIT_COMMITTER_EMAIL?.trim() ?? "";
+    if (!committerName || !committerEmail) {
+      throw new InrepoError(
+        "CONFIG_INVALID",
+        `Mirror "${mirror.name}": committer identity is not configured; set GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL or git user.name and user.email.`,
+        { details: { mirror: mirror.name } }
+      );
+    }
+    const previousSource =
+      tip != null && tipTree != null
+        ? await readPreviousMirrorSource(
+            scratch,
+            tip,
+            tipTree,
+            sourceCommit.length,
+            identity
+          )
+        : null;
+    const replayBase = await resolveReplayBase({
+      cwd,
+      hostEnv: hostEnv(),
+      mirror,
+      overwrite: opts.overwrite,
+      previousSource,
+      since: opts.since,
+      sourceCommit,
+      tip,
+    });
+    const replay = await replayAuthorHistory({
+      base: replayBase,
+      committerEmail,
+      committerName,
+      cwd,
+      expectedTipTree: newTree,
+      hostEnv: hostEnv(),
+      identity,
+      listTreeAt: async (commitSha: string) => {
+        const spec =
+          relDir === "" ? `${commitSha}^{tree}` : `${commitSha}:${relDir}`;
+        const treeOid = await tryCapture(
+          ["rev-parse", "--verify", "--end-of-options", spec],
+          cwd
+        );
+        if (treeOid == null) {
+          return null;
+        }
+        const treeType = await tryCapture(["cat-file", "-t", treeOid], cwd);
+        if (treeType !== "tree") {
+          return null;
+        }
+        return await listTree(cwd, treeOid);
+      },
+      message: opts.message,
+      mirror,
+      mirrorNameTrailer: MIRROR_NAME_TRAILER,
+      mirrorSourceTrailer: MIRROR_SOURCE_TRAILER,
+      mirrorTreeTrailer: MIRROR_TREE_TRAILER,
+      relDir,
+      scratch,
+      sourceCommit,
+      tip,
+      tipTree,
+    });
+    if (replay.commit == null || replay.commitCount === 0) {
+      return {
+        ...base,
+        changes: [],
+        commit: null,
+        commitCount: 0,
+        pushed: false,
+        upToDate: true,
+      };
+    }
+    ({ authors, commit, commitCount } = replay);
+  } else {
+    const commitArgs = [
+      "-c",
+      "user.useConfigOnly=true",
+      // The message is passed as UTF-8; record it as such.
+      "-c",
+      "i18n.commitEncoding=UTF-8",
+      "commit-tree",
+      newTree,
+    ];
+    if (tip != null) {
+      commitArgs.push("-p", tip);
+    }
+    commitArgs.push(
+      "-m",
+      opts.message ?? `Mirror ${short(sourceCommit)}`,
+      "-m",
+      `${MIRROR_SOURCE_TRAILER}: ${sourceCommit}\n${MIRROR_TREE_TRAILER}: ${newTree}\n${MIRROR_NAME_TRAILER}: ${identity}`
+    );
+    commit = await runGitCapture(commitArgs, {
+      cwd: scratch.dir,
+      env,
+    });
   }
-  commitArgs.push(
-    "-m",
-    opts.message ?? `Mirror ${short(sourceCommit)}`,
-    "-m",
-    `${MIRROR_SOURCE_TRAILER}: ${sourceCommit}\n${MIRROR_TREE_TRAILER}: ${newTree}\n${MIRROR_NAME_TRAILER}: ${identity}`
-  );
-  const commit = await runGitCapture(commitArgs, {
-    cwd: scratch.dir,
-    env: await commitEnv(cwd, scratch),
-  });
 
   if (!opts.dryRun) {
     // The lease makes the push fail if the branch moved, or appeared, since it was read.
@@ -885,7 +1022,18 @@ const publish = async function publish(
       );
     }
   }
-  return { ...base, changes, commit, pushed: !opts.dryRun, upToDate: false };
+  const outcome: MirrorResult = {
+    ...base,
+    changes,
+    commit,
+    commitCount,
+    pushed: !opts.dryRun,
+    upToDate: false,
+  };
+  if (authors !== undefined) {
+    outcome.authors = authors;
+  }
+  return outcome;
 };
 
 /**

@@ -484,14 +484,15 @@ Branch on `issues[].kind`, not on `message`; message text can change between rel
 ## inrepo mirror
 
 ```bash
-inrepo mirror [<name>] [--ref <rev>] [--overwrite] [-m "<subject>"]
+inrepo mirror [<name>] [--ref <rev>] [--since <rev>] [--overwrite] [-m "<subject>"]
 ```
 
-Publishes a filtered snapshot of a committed directory to each configured mirror target (or just `<name>`), as one commit on top of the target branch. See [Mirrors](/docs/mirrors) (`docs/mirrors.md` in the npm package) for the config and the safety checks.
+Publishes a filtered copy of a committed directory to each configured mirror target (or just `<name>`), on top of the target branch. By default (`"history": "snapshot"`), each run adds one commit; with `"history": "authors"`, it replays the source commit DAG, preserving each commit's author and dates while filtering every commit's tree and keeping commit messages sanitized. See [Mirrors](/docs/mirrors) (`docs/mirrors.md` in the npm package) for the config and the safety checks.
 
 - `--ref <rev>`: source revision to publish. Defaults to `HEAD`.
-- `--overwrite`: publish even when the target changed, another mirror wrote it, or the run would roll it back. It still adds a commit on top; target history is never rewritten.
-- `-m "<subject>"`: subject of the mirror commit. Defaults to `Mirror <short sha>`.
+- `--since <rev>`: replay commits after `<rev>` on an initial or `--overwrite` run (requires `"history": "authors"`). Incremental runs automatically resume from the target tip's `Inrepo-Mirror-Source` trailer.
+- `--overwrite`: publish even when the target changed, another mirror wrote it, or the run would roll it back. It still adds commits on top; target history is never rewritten.
+- `-m "<subject>"`: subject of the mirror commit (or the tip commit under `"history": "authors"`). Defaults to `Mirror <short sha>`.
 
 Writes: nothing in the project. It pushes to the target repository.
 
@@ -510,8 +511,12 @@ interface MirrorResult {
     /** Target branch tip before this run; null for a new branch. */
     previousTip: string | null;
     action: "pushed" | "up-to-date" | "would-push";
-    /** The mirror commit; null when up to date. */
+    /** The mirror tip commit; null when up to date. */
     commit: string | null;
+    /** Commits built (0 when up to date, 1 for snapshot, >=1 for authors). */
+    commitCount: number;
+    /** Present when `"history": "authors"` replays commits. */
+    authors?: Array<{ count: number; email: string; name: string }>;
     includedCount: number;
     excludedCount: number;
     /** Target tree changes, sorted by path. Paths are relative to the target root. */
