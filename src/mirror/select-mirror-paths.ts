@@ -45,18 +45,19 @@ export interface MirrorSelection {
   excluded: string[];
 }
 
+export interface MirrorPathMatcher {
+  /** True when `relPosix` (relative to the mirror directory) is published. */
+  isIncluded: (relPosix: string) => boolean;
+}
+
 /**
- * Decide which committed file paths a mirror publishes. Uses the same rules as
- * vendored-module filtering: `keep` prefixes first, then `exclude` literals
- * (a file or a whole directory) and `/regex/` patterns, which match a file or
- * any of its parent directories. Throws on entries that could silently match
- * nothing because of how they are spelled.
+ * Compile `keep` and `exclude` once so large trees or multi-commit history
+ * replays can test paths repeatedly without reparsing regexes.
  */
-export const selectMirrorPaths = function selectMirrorPaths(
-  paths: string[],
+export const createMirrorPathMatcher = function createMirrorPathMatcher(
   keep: string[],
   exclude: string[]
-): MirrorSelection {
+): MirrorPathMatcher {
   const keepPrefixes = keep.map((k) => normalizeLiteral(k, "keep"));
   const parsed = parseExcludeEntries(exclude);
   const { regexes } = parsed;
@@ -80,13 +81,33 @@ export const selectMirrorPaths = function selectMirrorPaths(
     );
   };
 
+  return {
+    isIncluded(relPosix: string): boolean {
+      const kept =
+        keepPrefixes.length === 0 ||
+        keepPrefixes.some((prefix) => underPrefix(relPosix, prefix));
+      return kept && !isExcluded(relPosix);
+    },
+  };
+};
+
+/**
+ * Decide which committed file paths a mirror publishes. Uses the same rules as
+ * vendored-module filtering: `keep` prefixes first, then `exclude` literals
+ * (a file or a whole directory) and `/regex/` patterns, which match a file or
+ * any of its parent directories. Throws on entries that could silently match
+ * nothing because of how they are spelled.
+ */
+export const selectMirrorPaths = function selectMirrorPaths(
+  paths: string[],
+  keep: string[],
+  exclude: string[]
+): MirrorSelection {
+  const matcher = createMirrorPathMatcher(keep, exclude);
   const included: string[] = [];
   const excluded: string[] = [];
   for (const relPosix of paths) {
-    const kept =
-      keepPrefixes.length === 0 ||
-      keepPrefixes.some((prefix) => underPrefix(relPosix, prefix));
-    if (kept && !isExcluded(relPosix)) {
+    if (matcher.isIncluded(relPosix)) {
       included.push(relPosix);
     } else {
       excluded.push(relPosix);

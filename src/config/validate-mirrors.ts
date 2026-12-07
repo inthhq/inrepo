@@ -130,6 +130,16 @@ const validateMirror = function validateMirror(
       mirror.directory = directory;
     }
   }
+  if (Object.hasOwn(entry, "history")) {
+    if (entry.history !== "snapshot" && entry.history !== "authors") {
+      throw new Error(
+        `${label}.history must be "snapshot" or "authors" when set`
+      );
+    }
+    if (entry.history === "authors") {
+      mirror.history = "authors";
+    }
+  }
   return mirror;
 };
 

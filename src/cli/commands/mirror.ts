@@ -1,4 +1,5 @@
 import { loadMirrors } from "../../config/load-config.js";
+import type { MirrorAuthorCount } from "../../mirror/replay-history.js";
 import { redactCredentials, runMirror } from "../../mirror/run-mirror.js";
 import type {
   MirrorOptions,
@@ -24,10 +25,14 @@ const describeResult = function describeResult(
     return `Mirror "${mirror.name}" is up to date with ${short(result.sourceCommit)} at ${target}`;
   }
   const commit = short(result.commit ?? "");
+  const subject =
+    result.commitCount > 1
+      ? `${result.commitCount} commit(s) (tip ${commit}, from ${short(result.sourceCommit)})`
+      : `${commit} (from ${short(result.sourceCommit)})`;
   if (dryRun) {
-    return `Mirror "${mirror.name}": would push ${commit} (from ${short(result.sourceCommit)}) to ${target}`;
+    return `Mirror "${mirror.name}": would push ${subject} to ${target}`;
   }
-  return `Mirror "${mirror.name}": pushed ${commit} (from ${short(result.sourceCommit)}) to ${target}`;
+  return `Mirror "${mirror.name}": pushed ${subject} to ${target}`;
 };
 
 /** One mirror's outcome, as reported under `--json`. */
@@ -42,8 +47,12 @@ export interface MirrorRunResult {
   previousTip: string | null;
   /** `up-to-date`: nothing to push. `would-push` only under `--dry-run`. */
   action: "pushed" | "up-to-date" | "would-push";
-  /** The mirror commit built by this run; null when up to date. */
+  /** The mirror tip commit built by this run; null when up to date. */
   commit: string | null;
+  /** Number of commits built (0 when up to date, 1 for snapshot, >=1 for authors). */
+  commitCount: number;
+  /** Per-author commit counts when `history: "authors"` replays commits. */
+  authors?: MirrorAuthorCount[];
   /** Files published, and files left out by keep/exclude. */
   includedCount: number;
   excludedCount: number;
@@ -113,10 +122,20 @@ export const cmdMirror = async function cmdMirror(
     if (args.message !== undefined) {
       mirrorOpts.message = args.message;
     }
+    if (args.since !== undefined) {
+      mirrorOpts.since = args.since;
+    }
     const result = await runMirror(cwd, mirror, mirrorOpts);
     ui.message(
       `Mirror "${mirror.name}": ${result.includedCount} file(s) selected, ${result.excludedCount} left out`
     );
+    if (result.authors && result.authors.length > 0) {
+      for (const author of result.authors) {
+        ui.message(
+          `  ${author.count} commit(s) by ${author.name} <${author.email}>`
+        );
+      }
+    }
     if (dryRun) {
       for (const change of result.changes) {
         ui.message(`  ${change.status}  ${change.path}`);
@@ -129,7 +148,7 @@ export const cmdMirror = async function cmdMirror(
     } else if (dryRun) {
       action = "would-push";
     }
-    results.push({
+    const entry: MirrorRunResult = {
       action,
       branch: mirror.branch,
       changes: result.changes
@@ -139,13 +158,18 @@ export const cmdMirror = async function cmdMirror(
         }))
         .toSorted((a, b) => a.path.localeCompare(b.path)),
       commit: result.commit,
+      commitCount: result.commitCount,
       excludedCount: result.excludedCount,
       includedCount: result.includedCount,
       name: mirror.name,
       previousTip: result.previousTip,
       sourceCommit: result.sourceCommit,
       target: redactCredentials(mirror.git),
-    });
+    };
+    if (result.authors !== undefined) {
+      entry.authors = result.authors;
+    }
+    results.push(entry);
   }
   if (!opts.suppressBanners) {
     outro(

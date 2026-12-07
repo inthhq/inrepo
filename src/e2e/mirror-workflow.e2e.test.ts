@@ -36,6 +36,7 @@ interface MirrorFields {
   directory?: string;
   exclude?: string[];
   git: string;
+  history?: "authors" | "snapshot";
   keep?: string[];
 }
 
@@ -649,5 +650,226 @@ describe("CLI: mirror (e2e)", () => {
     const r = await runCli(["mirror"], { cwd: host, env: ENV });
     expect(r.exitCode).not.toBe(0);
     expect(r.stderr + r.stdout).toMatch(/was not written by inrepo mirror/u);
+  });
+
+  test('history: "authors" preserves per-commit authors, dates, and merges while filtering every commit', async () => {
+    const commitAs = async (
+      files: Record<string, string>,
+      message: string,
+      authorName: string,
+      authorEmail: string,
+      authorDate: string
+    ): Promise<string> => {
+      await writeFiles(host, files);
+      await runGit(["add", "-A"], host);
+      await runGit(
+        [
+          "commit",
+          "-q",
+          `--author=${authorName} <${authorEmail}>`,
+          "--date",
+          authorDate,
+          "-m",
+          message,
+        ],
+        host
+      );
+      return await runGit(["rev-parse", "HEAD"], host);
+    };
+
+    const aliceCommit = await commitAs(
+      {
+        "packages/sdk/src/alice.test.ts": "secret test\n",
+        "packages/sdk/src/alice.ts": "export const alice = 1;\n",
+      },
+      "private alice feature (#999)",
+      "Alice",
+      "alice@example.com",
+      "2026-01-02T10:00:00Z"
+    );
+    // Test-only commit should be skipped in the replayed history.
+    await commitAs(
+      { "packages/sdk/src/only.test.ts": "test only\n" },
+      "private test-only tweak",
+      "TestOnly",
+      "testonly@example.com",
+      "2026-01-03T10:00:00Z"
+    );
+    // Feature branch by Bob merged back into main.
+    await runGit(["checkout", "-q", "-b", "bob-feature", aliceCommit], host);
+    await commitAs(
+      { "packages/sdk/src/bob.ts": "export const bob = 1;\n" },
+      "private bob branch commit",
+      "Bob",
+      "bob@example.com",
+      "2026-01-04T10:00:00Z"
+    );
+    await runGit(["checkout", "-q", "main"], host);
+    await runGit(
+      ["merge", "-q", "--no-ff", "--no-commit", "bob-feature"],
+      host
+    );
+    await runGit(
+      [
+        "commit",
+        "-q",
+        "--author=Alice <alice@example.com>",
+        "--date",
+        "2026-01-05T10:00:00Z",
+        "-m",
+        "Merge private PR #1001",
+      ],
+      host
+    );
+
+    await commitMirrorConfig(host, {
+      directory: "packages/sdk",
+      exclude: [String.raw`/\.test\.ts$/`, "/(^|/)__tests__$/", "internal"],
+      git: "../public.git",
+      history: "authors",
+    });
+
+    const first = await runCli(["mirror"], { cwd: host, env: ENV });
+    expect(first.exitCode).toBe(0);
+
+    // Every historical commit on target has only filtered files, no private
+    // messages, and committer matching the original author (no mirror bot).
+    const logRaw = await runGit([
+      "--git-dir",
+      target,
+      "log",
+      "--format=%H|%an|%ae|%cn|%ce|%s",
+      "main",
+    ]);
+    const commits = logRaw.split("\n").filter(Boolean);
+    const authors = commits.map((line) => line.split("|")[1]);
+    expect(authors).toContain("Alice");
+    expect(authors).toContain("Bob");
+    expect(authors).not.toContain("TestOnly");
+    for (const line of commits) {
+      const parts = line.split("|");
+      const sha = parts[0] ?? "";
+      const authorName = parts[1] ?? "";
+      const authorEmail = parts[2] ?? "";
+      const committerName = parts[3] ?? "";
+      const committerEmail = parts[4] ?? "";
+      const subject = parts[5] ?? "";
+      expect(committerName).toBe(authorName);
+      expect(committerEmail).toBe(authorEmail);
+      expect(subject).toMatch(/^Mirror [0-9a-f]{7}$/u);
+      expect(subject).not.toContain("private");
+      const files = await targetFiles(target, sha);
+      expect(files.some((f) => f.endsWith(".test.ts"))).toBe(false);
+      expect(files.some((f) => f.startsWith("internal/"))).toBe(false);
+    }
+
+    // Incremental run replays only new commits without duplicating earlier ones.
+    const countBefore = commits.length;
+    await commitAs(
+      { "packages/sdk/src/carol.ts": "export const carol = 1;\n" },
+      "private carol change",
+      "Carol",
+      "carol@example.com",
+      "2026-01-06T10:00:00Z"
+    );
+    const second = await runCli(["mirror"], { cwd: host, env: ENV });
+    expect(second.exitCode).toBe(0);
+    const logAfter = (
+      await runGit(["--git-dir", target, "log", "--format=%an", "main"])
+    )
+      .split("\n")
+      .filter(Boolean);
+    expect(logAfter.length).toBe(countBefore + 1);
+    expect(logAfter[0]).toBe("Carol");
+
+    // Re-running with nothing changed is up to date.
+    const third = await runCli(["mirror"], { cwd: host, env: ENV });
+    expect(third.exitCode).toBe(0);
+    expect(third.stdout + third.stderr).toMatch(/up to date/u);
+  });
+
+  test('history: "authors" supports --overwrite --since on a diverged target and rejects invalid --since', async () => {
+    const baseSha = await runGit(["rev-parse", "HEAD"], host);
+
+    // Seed target with an unrelated existing commit (simulating a diverged public repo).
+    const clone = nodePath.join(root, "seed");
+    await runGit(["init", "-q", "-b", "main", clone]);
+    await writeFiles(clone, { "README.md": "# old public\n" });
+    await runGit(["add", "-A"], clone);
+    await runGit(
+      [
+        "commit",
+        "-q",
+        "--author=External <ext@example.com>",
+        "-m",
+        "external tip",
+      ],
+      clone
+    );
+    await runGit(["remote", "add", "origin", target], clone);
+    await runGit(["push", "-q", "origin", "main"], clone);
+
+    // Snapshot mirror rejects --since.
+    const badSnapshot = await runCli(
+      ["mirror", "--overwrite", "--since", baseSha],
+      { cwd: host, env: ENV }
+    );
+    expect(badSnapshot.exitCode).not.toBe(0);
+    expect(badSnapshot.stderr + badSnapshot.stdout).toMatch(
+      /history.*authors/u
+    );
+
+    // Add commits by two authors after baseSha, then switch to history: "authors".
+    await writeFiles(host, {
+      "packages/sdk/src/a.ts": "export const a = 1;\n",
+    });
+    await runGit(["add", "-A"], host);
+    await runGit(
+      ["commit", "-q", "--author=Alice <alice@example.com>", "-m", "a"],
+      host
+    );
+    await writeFiles(host, {
+      "packages/sdk/src/b.ts": "export const b = 2;\n",
+    });
+    await runGit(["add", "-A"], host);
+    await runGit(
+      ["commit", "-q", "--author=Bob <bob@example.com>", "-m", "b"],
+      host
+    );
+    await commitMirrorConfig(host, {
+      directory: "packages/sdk",
+      exclude: [String.raw`/\.test\.ts$/`, "/(^|/)__tests__$/", "internal"],
+      git: "../public.git",
+      history: "authors",
+    });
+
+    const r = await runCli(["mirror", "--overwrite", "--since", baseSha], {
+      cwd: host,
+      env: ENV,
+    });
+    expect(r.exitCode).toBe(0);
+
+    const authors = (
+      await runGit(["--git-dir", target, "log", "--format=%an", "main"])
+    )
+      .split("\n")
+      .filter(Boolean);
+    // Original target tip ("External") plus only Bob and Alice (not Mirror Bot's pre-base commit).
+    expect(authors).toEqual(["Bob", "Alice", "External"]);
+
+    // Subsequent incremental run rejects --since without --overwrite.
+    await writeFiles(host, {
+      "packages/sdk/src/c.ts": "export const c = 3;\n",
+    });
+    await runGit(["add", "-A"], host);
+    await runGit(["commit", "-q", "-m", "c"], host);
+    const badIncremental = await runCli(["mirror", "--since", baseSha], {
+      cwd: host,
+      env: ENV,
+    });
+    expect(badIncremental.exitCode).not.toBe(0);
+    expect(badIncremental.stderr + badIncremental.stdout).toMatch(
+      /incremental mirror run without --overwrite/u
+    );
   });
 });
