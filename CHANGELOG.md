@@ -1,5 +1,14 @@
 # inrepo
 
+## 0.2.0
+
+### Minor Changes
+
+- 52928ac: Add `"history": "authors"` mode and `--since <rev>` to `inrepo mirror`. When a mirror sets `"history": "authors"`, `inrepo mirror` replays the source commit DAG onto the target branch instead of squashing into one snapshot commit. Each replayed commit keeps its author name, email, and timestamps, filters its tree through `keep` and `exclude`, omits commits that do not change any included file, and uses sanitized `Mirror <short sha>` subjects with `Inrepo-Mirror-*` trailers. Incremental runs resume automatically from the target tip's `Inrepo-Mirror-Source` trailer, while `--since <rev>` sets the starting boundary on an initial or `--overwrite` run. `--json` mirror results now include `commitCount` and, under `"history": "authors"`, a per-author `authors` summary.
+- 201da50: Make package.json linking explicit and opt-in. `inrepo add` and `inrepo sync` now vendor source only and leave the root `package.json` alone, unless a package's config entry sets `"packageJson": "dependencies"` or `"packageJson": "devDependencies"`. `inrepo add --dependency` records and links `dependencies`, and `-D` (also `--dev` and `--dev-dependency`) records and links `devDependencies`. The two flags are mutually exclusive, and neither can be combined with `--no-save`. Re-running `add` without a flag keeps the recorded choice. The interactive `add` prompt offers "Do not link", `dependencies`, or `devDependencies`, and defaults to "Do not link". When any package opts in, a missing or malformed `package.json` fails with `CONFIG_INVALID` before anything is vendored. Turning linking off does not remove an existing `package.json` entry.
+
+  **Breaking:** the per-package `dev` field is no longer accepted. Config that still has it fails with `CONFIG_INVALID` and a migration hint. Remove `dev` to vendor source only, or replace it with `"packageJson": "dependencies"` or `"packageJson": "devDependencies"` to keep a link. In `--json` output, `add` results and `status` packages report `packageJson` (the linked bucket, or `null`) instead of `dev`, and every `sync`/`add` package result gains `packageJson`.
+
 ## 0.1.0
 
 ### Minor Changes
