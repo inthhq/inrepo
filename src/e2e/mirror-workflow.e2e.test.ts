@@ -872,4 +872,88 @@ describe("CLI: mirror (e2e)", () => {
       /incremental mirror run without --overwrite/u
     );
   });
+
+  test('history: "authors" replays change+revert, full tree deletion, and --since HEAD reconciliation', async () => {
+    await commitMirrorConfig(host, {
+      directory: "packages/sdk",
+      exclude: [String.raw`/\.test\.ts$/`, "/(^|/)__tests__$/", "internal"],
+      git: "../public.git",
+      history: "authors",
+    });
+
+    // 1. Initial `--since HEAD` on an empty target reconciles target instead of reporting up-to-date.
+    const initial = await runCli(["mirror", "--since", "HEAD"], {
+      cwd: host,
+      env: ENV,
+    });
+    expect(initial.exitCode).toBe(0);
+    expect(await targetFiles(target)).toEqual(["README.md", "src/index.ts"]);
+
+    // 2. Change + revert yields the same final tree as target tip, yet both commits replay.
+    await writeFiles(host, {
+      "packages/sdk/src/index.ts": "export const v = 2;\n",
+    });
+    await runGit(["add", "-A"], host);
+    await runGit(
+      ["commit", "-q", "--author=Alice <alice@example.com>", "-m", "change"],
+      host
+    );
+    await writeFiles(host, {
+      "packages/sdk/src/index.ts": "export const v = 1;\n",
+    });
+    await runGit(["add", "-A"], host);
+    await runGit(
+      ["commit", "-q", "--author=Bob <bob@example.com>", "-m", "revert"],
+      host
+    );
+    const revertRun = await runCli(["mirror"], { cwd: host, env: ENV });
+    expect(revertRun.exitCode).toBe(0);
+    const authorsAfterRevert = (
+      await runGit(["--git-dir", target, "log", "-2", "--format=%an", "main"])
+    )
+      .split("\n")
+      .filter(Boolean);
+    expect(authorsAfterRevert).toEqual(["Bob", "Alice"]);
+
+    // 3. A commit that deletes every included file followed by recreation preserves the deletion commit.
+    await rm(nodePath.join(host, "packages/sdk/README.md"));
+    await rm(nodePath.join(host, "packages/sdk/src/index.ts"));
+    await runGit(["add", "-A"], host);
+    await runGit(
+      [
+        "commit",
+        "-q",
+        "--author=Deleter <del@example.com>",
+        "-m",
+        "delete all included",
+      ],
+      host
+    );
+    await writeFiles(host, {
+      "packages/sdk/src/reborn.ts": "export const reborn = true;\n",
+    });
+    await runGit(["add", "-A"], host);
+    await runGit(
+      ["commit", "-q", "--author=Carol <carol@example.com>", "-m", "recreate"],
+      host
+    );
+    const deleteRun = await runCli(["mirror"], { cwd: host, env: ENV });
+    expect(deleteRun.exitCode).toBe(0);
+    const recentLog = (
+      await runGit([
+        "--git-dir",
+        target,
+        "log",
+        "-2",
+        "--format=%H|%an",
+        "main",
+      ])
+    )
+      .split("\n")
+      .filter(Boolean);
+    expect(recentLog.map((l) => l.split("|")[1])).toEqual(["Carol", "Deleter"]);
+    const deleteSha = recentLog[1]?.split("|")[0] ?? "";
+    expect(await targetFiles(target, deleteSha)).toEqual([]);
+    expect(await targetFiles(target)).toEqual(["src/reborn.ts"]);
+  });
 });

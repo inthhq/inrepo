@@ -283,6 +283,40 @@ const readCommitHistory = async function readCommitHistory(
   return commits;
 };
 
+const readSingleCommitMeta = async function readSingleCommitMeta(
+  cwd: string,
+  hostEnv: NodeJS.ProcessEnv,
+  commitSha: string
+): Promise<SourceCommitRecord> {
+  const raw = await runGitCapture(
+    [
+      "log",
+      "-1",
+      "--date=raw",
+      "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%cd",
+      commitSha,
+    ],
+    { cwd, env: hostEnv }
+  );
+  const [
+    sha = commitSha,
+    parentsRaw = "",
+    authorName = "",
+    authorEmail = "",
+    authorDate = "0 +0000",
+    committerDate = authorDate,
+  ] = raw.split("\u001F");
+  return {
+    authorDate: authorDate.trim(),
+    authorEmail,
+    authorName,
+    committerDate: committerDate.trim(),
+    diffs: [],
+    parents: parentsRaw.trim() ? parentsRaw.trim().split(" ") : [],
+    sha: sha.trim(),
+  };
+};
+
 const tryCaptureHost = async function tryCaptureHost(
   args: string[],
   cwd: string,
@@ -406,7 +440,7 @@ const buildFilteredTrees = async function buildFilteredTrees(
   commits: SourceCommitRecord[],
   rangeSet: Set<string>,
   emptyTreeOid: string
-): Promise<Map<string, string | null>> {
+): Promise<Map<string, string>> {
   const { listTreeAt, mirror, scratch } = params;
   const matcher = createMirrorPathMatcher(mirror.keep, mirror.exclude);
   const lines: string[] = [];
@@ -515,10 +549,10 @@ const buildFilteredTrees = async function buildFilteredTrees(
     sourceByMark.set(mark, commit.sha);
   }
 
-  const treeBySource = new Map<string, string | null>();
+  const treeBySource = new Map<string, string>();
   if (sourceByMark.size === 0) {
     for (const commit of commits) {
-      treeBySource.set(commit.sha, null);
+      treeBySource.set(commit.sha, emptyTreeOid);
     }
     return treeBySource;
   }
@@ -564,12 +598,14 @@ const buildFilteredTrees = async function buildFilteredTrees(
   for (const commit of commits) {
     const mark = markForSource.get(commit.sha) ?? null;
     if (mark == null) {
-      treeBySource.set(commit.sha, null);
+      treeBySource.set(commit.sha, emptyTreeOid);
       continue;
     }
     const tmpOid = commitOidByMark.get(mark);
-    const tree = tmpOid ? (treeByCommitOid.get(tmpOid) ?? null) : null;
-    treeBySource.set(commit.sha, tree === emptyTreeOid ? null : tree);
+    const tree = tmpOid
+      ? (treeByCommitOid.get(tmpOid) ?? emptyTreeOid)
+      : emptyTreeOid;
+    treeBySource.set(commit.sha, tree);
   }
   return treeBySource;
 };
@@ -627,21 +663,20 @@ export const replayAuthorHistory = async function replayAuthorHistory(
     sourceCommit,
     relDir
   );
-  if (commits.length === 0) {
-    return { authors: [], commit: null, commitCount: 0 };
-  }
-
   const emptyTreeOid = await runGitInput(["mktree"], "", {
     cwd: scratch.dir,
     env: scratch.env,
   });
+
+  if (commits.length === 0 && tipTree === expectedTipTree) {
+    return { authors: [], commit: null, commitCount: 0 };
+  }
+
   const rangeSet = new Set(commits.map((c) => c.sha));
-  const treeBySource = await buildFilteredTrees(
-    params,
-    commits,
-    rangeSet,
-    emptyTreeOid
-  );
+  const treeBySource =
+    commits.length > 0
+      ? await buildFilteredTrees(params, commits, rangeSet, emptyTreeOid)
+      : new Map<string, string>();
 
   // Pass 2: build the final commit DAG with exact trailers and authors.
   const mirroredOf = new Map<string, string | null>();
@@ -710,7 +745,11 @@ export const replayAuthorHistory = async function replayAuthorHistory(
         fastImportLines.push(`merge ${parent}`);
       }
     }
-    fastImportLines.push("deleteall", `M 040000 ${treeOid} ""`, "");
+    if (treeOid === emptyTreeOid) {
+      fastImportLines.push("deleteall", "");
+    } else {
+      fastImportLines.push("deleteall", `M 040000 ${treeOid} ""`, "");
+    }
 
     const ref = `:${mark}`;
     mirroredTreeOf.set(ref, treeOid);
@@ -718,7 +757,7 @@ export const replayAuthorHistory = async function replayAuthorHistory(
   };
 
   for (const commit of commits) {
-    const treeOid = treeBySource.get(commit.sha) ?? null;
+    const treeOid = treeBySource.get(commit.sha) ?? emptyTreeOid;
 
     const mappedParents: string[] = [];
     const seenParents = new Set<string>();
@@ -732,8 +771,10 @@ export const replayAuthorHistory = async function replayAuthorHistory(
       }
     }
 
-    if (treeOid == null) {
-      mirroredOf.set(commit.sha, mappedParents[0] ?? null);
+    // Before any mirrored files exist on this branch, skip empty root commits.
+    // Once a parent exists, preserve empty trees if they actually delete files.
+    if (treeOid === emptyTreeOid && mappedParents.length === 0) {
+      mirroredOf.set(commit.sha, null);
       continue;
     }
 
@@ -757,20 +798,20 @@ export const replayAuthorHistory = async function replayAuthorHistory(
 
   let finalRef = mirroredOf.get(sourceCommit) ?? null;
 
-  // If every commit in the range touched only excluded paths relative to its
-  // parent, yet the target tip still differs from `expectedTipTree` (for
-  // example an initial `--overwrite --since` run where the target had edits),
-  // publish one commit for `sourceCommit` so the target matches the source.
+  // If the replay range was empty (e.g. `--since HEAD`) or every commit in the
+  // range touched only excluded paths relative to its parent, yet the target
+  // tip still differs from `expectedTipTree`, publish one commit for
+  // `sourceCommit` so the target matches the source.
   if ((finalRef == null || finalRef === tip) && tipTree !== expectedTipTree) {
-    const tipCommit = commits.at(-1);
-    if (tipCommit) {
-      finalRef = emitCommit(
-        tipCommit,
-        expectedTipTree,
-        tip == null ? [] : [tip],
-        message
-      );
-    }
+    const tipCommit =
+      commits.at(-1) ??
+      (await readSingleCommitMeta(cwd, hostEnv, sourceCommit));
+    finalRef = emitCommit(
+      tipCommit,
+      expectedTipTree,
+      tip == null ? [] : [tip],
+      message
+    );
   }
 
   if (emittedCount === 0 || finalRef == null || finalRef === tip) {

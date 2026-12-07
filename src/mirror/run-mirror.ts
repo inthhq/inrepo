@@ -871,7 +871,7 @@ const publish = async function publish(
     previousTip: tip,
     sourceCommit,
   };
-  if (tipTree === newTree) {
+  if (!preserveAuthors && tipTree === newTree) {
     return {
       ...base,
       changes: [],
