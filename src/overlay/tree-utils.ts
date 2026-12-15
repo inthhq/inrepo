@@ -159,7 +159,8 @@ export const symlinkTargetEscapesRoot = function symlinkTargetEscapesRoot(
   const absDir = nodePath.resolve(
     nodePath.dirname(relPosixToAbs(root, relPosix))
   );
-  const resolvedTarget = nodePath.resolve(absDir, ...target.split(/[\\/]+/u));
+  const separators = nodePath.sep === "\\" ? /[\\/]+/u : /\/+/u;
+  const resolvedTarget = nodePath.resolve(absDir, ...target.split(separators));
   const rel = nodePath.relative(root, resolvedTarget);
   return (
     rel === ".." ||

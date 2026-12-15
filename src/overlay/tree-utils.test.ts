@@ -21,4 +21,13 @@ describe("symlinkTargetEscapesRoot", () => {
       expect(symlinkTargetEscapesRoot(root, "link", target)).toBe(true);
     }
   );
+
+  if (nodePath.sep === "/") {
+    test.each(["a\\b/../../outside", "a\\b/../../..foo/victim"])(
+      "treats backslashes literally on POSIX when checking root escape: %s",
+      (target) => {
+        expect(symlinkTargetEscapesRoot(root, "link", target)).toBe(true);
+      }
+    );
+  }
 });
