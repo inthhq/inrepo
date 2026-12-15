@@ -28,4 +28,20 @@ describe("assertSafeUnderDest", () => {
       /Unsafe path/u
     );
   });
+
+  test.each(["..foo/bar.js", "...dots", "nested/..foo/file.txt", "..env"])(
+    "accepts safe name that merely starts with dots: %s",
+    (entry) => {
+      expect(assertSafeUnderDest(root, entry)).toBe(
+        nodePath.join(root, ...entry.split("/"))
+      );
+    }
+  );
+
+  test.each(["..", "../outside", "a/../../outside"])(
+    "still rejects escape: %s",
+    (entry) => {
+      expect(() => assertSafeUnderDest(root, entry)).toThrow(/Unsafe path/u);
+    }
+  );
 });

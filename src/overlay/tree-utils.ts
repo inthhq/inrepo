@@ -161,7 +161,11 @@ export const symlinkTargetEscapesRoot = function symlinkTargetEscapesRoot(
   );
   const resolvedTarget = nodePath.resolve(absDir, ...target.split(/[\\/]+/u));
   const rel = nodePath.relative(root, resolvedTarget);
-  return rel.startsWith("..") || nodePath.isAbsolute(rel);
+  return (
+    rel === ".." ||
+    rel.startsWith(`..${nodePath.sep}`) ||
+    nodePath.isAbsolute(rel)
+  );
 };
 
 /**

@@ -12,7 +12,11 @@ export const assertSafeUnderDest = function assertSafeUnderDest(
       `Refusing to use the entire vendor directory as a path: ${JSON.stringify(relPosix)}`
     );
   }
-  if (rel.startsWith("..") || nodePath.isAbsolute(rel)) {
+  if (
+    rel === ".." ||
+    rel.startsWith(`..${nodePath.sep}`) ||
+    nodePath.isAbsolute(rel)
+  ) {
     throw new Error(
       `Unsafe path (outside vendor dir): ${JSON.stringify(relPosix)}`
     );
