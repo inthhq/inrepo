@@ -1,10 +1,9 @@
-import { existsSync } from "node:fs";
-import { realpath, rm } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import nodePath from "node:path";
 
 import safeRegex from "safe-regex";
 
-import { assertSafeUnderDest } from "./vendor-path-utils.js";
+import { assertSafeUnderDest, removeUnderDest } from "./vendor-path-utils.js";
 import { listRelativePathsRecursive, pathDepth } from "./vendor-tree-paths.js";
 
 /**
@@ -142,10 +141,7 @@ export const applyVendorExcludes = async function applyVendorExcludes(
     }
     seenAbs.add(abs);
 
-    if (!existsSync(abs)) {
-      // Literal excludes may target optional paths; regex may list parents already removed.
-      continue;
-    }
-    await rm(abs, { force: true, recursive: true });
+    // Literal excludes may target optional paths; regex may list parents already removed.
+    await removeUnderDest(destRoot, abs);
   }
 };

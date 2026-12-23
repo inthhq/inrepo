@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync } from "node:fs";
+import {
+  createReadStream,
+  existsSync,
+  lstatSync,
+  readlinkSync,
+  realpathSync,
+} from "node:fs";
 import {
   chmod,
   copyFile,
@@ -150,18 +156,118 @@ const removeForReplacement = async function removeForReplacement(
   await rm(absPath, { force: true, recursive: true });
 };
 
-/** True when a relative symlink target resolves outside `root`. */
+const MAX_SYMLINK_HOPS = 40;
+
+const isMissingPathError = function isMissingPathError(error: Error): boolean {
+  return (
+    "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")
+  );
+};
+
+const isOutsideRoot = function isOutsideRoot(rel: string): boolean {
+  return (
+    rel === ".." ||
+    rel.startsWith(`..${nodePath.sep}`) ||
+    nodePath.isAbsolute(rel)
+  );
+};
+
+const walkSegmentsWithinRoot = function walkSegmentsWithinRoot(
+  realRoot: string,
+  stack: string[],
+  segments: string[],
+  state: { hops: number },
+  separators: RegExp
+): boolean {
+  const pending = segments.toReversed();
+  while (pending.length > 0) {
+    const seg = pending.pop();
+    if (seg == null || seg === "" || seg === ".") {
+      continue;
+    }
+    if (seg === "..") {
+      if (stack.length === 0) {
+        return true;
+      }
+      stack.pop();
+      continue;
+    }
+    const candidate = nodePath.join(realRoot, ...stack, seg);
+    let stat: ReturnType<typeof lstatSync> | null = null;
+    try {
+      stat = lstatSync(candidate);
+    } catch (error) {
+      if (!(error instanceof Error && isMissingPathError(error))) {
+        return true;
+      }
+    }
+    if (stat?.isSymbolicLink() === true) {
+      state.hops += 1;
+      if (state.hops > MAX_SYMLINK_HOPS) {
+        return true;
+      }
+      let linkTarget: string;
+      try {
+        linkTarget = readlinkSync(candidate);
+      } catch {
+        return true;
+      }
+      if (nodePath.isAbsolute(linkTarget)) {
+        return true;
+      }
+      const linkParts = linkTarget.split(separators);
+      for (let i = linkParts.length - 1; i >= 0; i -= 1) {
+        pending.push(linkParts[i]);
+      }
+      continue;
+    }
+    stack.push(seg);
+  }
+  return false;
+};
+
+/**
+ * True when a symlink target resolves outside `root`, either lexically or by
+ * traversing existing in-tree symlinks under `root`.
+ */
 export const symlinkTargetEscapesRoot = function symlinkTargetEscapesRoot(
   root: string,
   relPosix: string,
   target: string
 ): boolean {
+  if (nodePath.isAbsolute(target)) {
+    return true;
+  }
   const absDir = nodePath.resolve(
     nodePath.dirname(relPosixToAbs(root, relPosix))
   );
-  const resolvedTarget = nodePath.resolve(absDir, ...target.split(/[\\/]+/u));
-  const rel = nodePath.relative(root, resolvedTarget);
-  return rel.startsWith("..") || nodePath.isAbsolute(rel);
+  const separators = nodePath.sep === "\\" ? /[\\/]+/u : /\/+/u;
+  const targetParts = target.split(separators);
+  const resolvedTarget = nodePath.resolve(absDir, ...targetParts);
+  if (isOutsideRoot(nodePath.relative(root, resolvedTarget))) {
+    return true;
+  }
+
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(root);
+  } catch (error) {
+    return !(error instanceof Error && isMissingPathError(error));
+  }
+
+  const stack: string[] = [];
+  const state = { hops: 0 };
+  const parentParts = relPosix.split("/").slice(0, -1);
+  if (walkSegmentsWithinRoot(realRoot, stack, parentParts, state, separators)) {
+    return true;
+  }
+  return walkSegmentsWithinRoot(
+    realRoot,
+    stack,
+    targetParts,
+    state,
+    separators
+  );
 };
 
 /**

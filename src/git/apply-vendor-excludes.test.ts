@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync } from "node:fs";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
@@ -94,5 +94,67 @@ describe("applyVendorExcludes", () => {
     await expect(
       applyVendorExcludes(nodePath.join(dest, "missing"), [".git"])
     ).rejects.toThrow(/Cannot resolve vendor directory for excludes/u);
+  });
+
+  describe("symlinks in the vendor tree", () => {
+    let outside: string;
+
+    beforeEach(async () => {
+      outside = await makeTmpDir("inrepo-excl-outside-");
+      await mkdir(nodePath.join(outside, "sub"));
+      await writeFile(nodePath.join(outside, "victim"), "v", "utf-8");
+      await writeFile(nodePath.join(outside, "sub", "victim"), "v", "utf-8");
+    });
+
+    afterEach(async () => {
+      await cleanupTmpDir(outside);
+    });
+
+    test.each(["..foo/victim", "..foo/sub/victim", "link/victim"])(
+      "refuses to delete through a parent linked outside the tree: %s",
+      async (entry) => {
+        const [linkName = "", ...rest] = entry.split("/");
+        await symlink(outside, nodePath.join(dest, linkName), "dir");
+
+        await expect(applyVendorExcludes(dest, [entry])).rejects.toThrow(
+          /Unsafe path \(symlinked outside vendor dir\)/u
+        );
+        expect(existsSync(nodePath.join(outside, ...rest))).toBe(true);
+      }
+    );
+
+    test("removes a link that points outside without following it", async () => {
+      const link = nodePath.join(dest, "..foo");
+      await symlink(outside, link, "dir");
+
+      await applyVendorExcludes(dest, ["..foo"]);
+      expect(lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
+      expect(existsSync(nodePath.join(outside, "victim"))).toBe(true);
+    });
+
+    test("skips missing entries below a linked parent", async () => {
+      await symlink(outside, nodePath.join(dest, "..foo"), "dir");
+
+      await applyVendorExcludes(dest, ["..foo/nope", "..foo/nope/deeper"]);
+      expect(existsSync(nodePath.join(outside, "victim"))).toBe(true);
+    });
+
+    test("still removes entries below real and in-tree linked parents", async () => {
+      await mkdir(nodePath.join(dest, "..real"));
+      await writeFile(nodePath.join(dest, "..real", "file"), "f", "utf-8");
+      await symlink("docs", nodePath.join(dest, "..docs"), "dir");
+
+      await applyVendorExcludes(dest, ["..real/file", "..docs/guide.md"]);
+      expect(existsSync(nodePath.join(dest, "..real", "file"))).toBe(false);
+      expect(existsSync(nodePath.join(dest, "docs", "guide.md"))).toBe(false);
+    });
+
+    test("accepts a vendor directory that is itself reached through a link", async () => {
+      const alias = nodePath.join(outside, "alias");
+      await symlink(dest, alias, "dir");
+
+      await applyVendorExcludes(alias, ["docs/guide.md"]);
+      expect(existsSync(nodePath.join(dest, "docs", "guide.md"))).toBe(false);
+    });
   });
 });

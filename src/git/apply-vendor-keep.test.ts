@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync } from "node:fs";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
@@ -78,5 +78,20 @@ describe("applyVendorKeep", () => {
     await expect(
       applyVendorKeep(nodePath.join(dest, "missing"), ["src"])
     ).rejects.toThrow(/Cannot resolve vendor directory for keep/u);
+  });
+
+  test("removes a link that points outside without following it", async () => {
+    const outside = await makeTmpDir("inrepo-keep-outside-");
+    try {
+      await writeFile(nodePath.join(outside, "victim"), "v", "utf-8");
+      const link = nodePath.join(dest, "..foo");
+      await symlink(outside, link, "dir");
+
+      await applyVendorKeep(dest, ["src"]);
+      expect(lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
+      expect(existsSync(nodePath.join(outside, "victim"))).toBe(true);
+    } finally {
+      await cleanupTmpDir(outside);
+    }
   });
 });

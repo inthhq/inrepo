@@ -1,7 +1,6 @@
-import { existsSync } from "node:fs";
-import { realpath, rm } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 
-import { assertSafeUnderDest } from "./vendor-path-utils.js";
+import { assertSafeUnderDest, removeUnderDest } from "./vendor-path-utils.js";
 import { listRelativePathsRecursive, pathDepth } from "./vendor-tree-paths.js";
 
 const normalizeKeepPrefixes = function normalizeKeepPrefixes(
@@ -94,9 +93,6 @@ export const applyVendorKeep = async function applyVendorKeep(
       continue;
     }
     seenAbs.add(abs);
-    if (!existsSync(abs)) {
-      continue;
-    }
-    await rm(abs, { force: true, recursive: true });
+    await removeUnderDest(destRoot, abs);
   }
 };
