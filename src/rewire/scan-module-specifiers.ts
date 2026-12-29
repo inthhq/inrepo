@@ -323,6 +323,28 @@ const isPunct = function isPunct(
   return token?.type === "punct" && token.value === value;
 };
 
+/**
+ * Whether the identifier at `index` follows a member-access `.`, as opposed to
+ * the last of the three adjacent dots of a spread (`...require("a")`).
+ */
+const isPropertyName = function isPropertyName(
+  tokens: Token[],
+  index: number
+): boolean {
+  const dot = tokens[index - 1];
+  if (!isPunct(dot, ".")) {
+    return false;
+  }
+  const second = tokens[index - 2];
+  const first = tokens[index - 3];
+  const spread =
+    isPunct(second, ".") &&
+    isPunct(first, ".") &&
+    first.end === second.start &&
+    second.end === dot.start;
+  return !spread;
+};
+
 /** `f(<string>` followed by `)` or `,`, i.e. a call whose first argument is a literal. */
 const callArgument = function callArgument(
   tokens: Token[],
@@ -371,7 +393,7 @@ export const scanModuleSpecifiers = function scanModuleSpecifiers(
       continue;
     }
     // `obj.import(…)` / `obj.require(…)` are ordinary property calls.
-    if (isPunct(tokens[i - 1], ".")) {
+    if (isPropertyName(tokens, i)) {
       continue;
     }
 
