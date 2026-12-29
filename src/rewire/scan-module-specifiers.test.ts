@@ -101,9 +101,38 @@ describe("scanModuleSpecifiers", () => {
     const source = [
       'const a = obj.require("a");',
       'const b = mod.import("b");',
+      'const c = obj?.require("c");',
+      'const d = mod?.import("d");',
+      'const e = { ...obj.require("e") };',
+      'const f = [...mod.import("f")];',
     ].join("\n");
 
     expect(found(source)).toEqual([]);
+  });
+
+  test("finds require and dynamic import calls written after a spread", () => {
+    const source = [
+      'module.exports = { ...require("a"), ...import("b") };',
+      'const list = [...require("c"), ...import("d")];',
+      'call(...require("e"), ... import("f"));',
+    ].join("\n");
+    const specifiers = scanModuleSpecifiers(source);
+
+    expect(found(source)).toEqual([
+      "require:a",
+      "dynamic-import:b",
+      "require:c",
+      "dynamic-import:d",
+      "require:e",
+      "dynamic-import:f",
+    ]);
+    for (const specifier of specifiers) {
+      expect(source.slice(specifier.start, specifier.end)).toBe(
+        specifier.value
+      );
+      expect(source[specifier.start - 1]).toBe('"');
+      expect(source[specifier.end]).toBe('"');
+    }
   });
 
   test("does not confuse import.meta with an import statement", () => {

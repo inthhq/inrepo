@@ -224,6 +224,28 @@ describe("rewireTree", () => {
     );
   });
 
+  test("rewrites a spread require and unrewireTree restores it", async () => {
+    const original =
+      '0 && (module.exports = { ...require("beta"), ...require("@scope/gamma") });\n';
+    alpha = await writeModule("alpha", { "index.js": original });
+
+    const report = await rewireTree(
+      alpha,
+      await planFor("alpha", ["beta", "@scope/gamma"])
+    );
+
+    expect(report.specifiers).toBe(2);
+    expect(report.unresolved).toEqual([]);
+    expect(await read("index.js")).toBe(
+      '0 && (module.exports = { ...require("../beta/lib/beta.js"), ...require("../@scope/gamma/index.js") });\n'
+    );
+
+    const restored = await unrewireTree(alpha, report.rewrites);
+
+    expect(restored).toBe(2);
+    expect(await read("index.js")).toBe(original);
+  });
+
   test("write: false records the same rewrites without touching the tree", async () => {
     alpha = await writeModule("alpha", {
       "index.js": 'import beta from "beta";\n',
